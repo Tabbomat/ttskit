@@ -5,8 +5,8 @@ An unofficial command line toolkit (and MCP server) for developing
 mods. Not affiliated with or endorsed by Berserk Games.
 
 > **Status:** early development (v0.x); commands and output may change.
-> The `cloud`, `save`, `image`, `editor`, `watch` and
-> `mcp` commands work; see the issue tracker for the roadmap.
+> The `cloud`, `save`, `image` and `mcp` commands
+> work; see the issue tracker for the roadmap.
 
 ## Features
 
@@ -26,9 +26,7 @@ mods. Not affiliated with or endorsed by Berserk Games.
 - **Save diff (done):** `save diff` shows which objects changed between two saves.
 - **Dead-link check (done):** `save check-urls` tells which asset URLs of a save no
   longer load.
-- **External Editor API client (done):** talk to a running game to read and write
-  scripts, run Lua and capture console output; `watch` pushes edits on save.
-- **MCP server (done):** expose the editor API to AI assistants.
+- **MCP server (done):** expose the save, image and cloud tools to AI assistants.
 
 ## Install
 
@@ -65,15 +63,6 @@ ttskit save lint mysave.json
 ttskit save pack mymod -o mysave.json
 ```
 
-**Editor tools** (the game must be running with a save loaded): push scripts
-to the game as you edit them.
-
-```
-ttskit editor get-scripts
-ttskit watch mymod --include lib
-ttskit editor console --follow
-```
-
 **Steam Cloud** (Steam build; Steam must be running): see what is in your
 cloud, upload an asset and get its URL.
 
@@ -90,15 +79,14 @@ ttskit image check deck/
 ttskit image optimize deck/ --out-dir deck-small/
 ```
 
-**MCP server**: `ttskit mcp` lets an AI assistant use the editor and project
-tools; see [MCP server](#mcp-server) for how to register it.
+**MCP server**: `ttskit mcp` lets an AI assistant use the project tools;
+see [MCP server](#mcp-server) for how to register it.
 
 ## Requirements
 
 | Feature | Needs |
 | --- | --- |
 | `save`, `image` | nothing but the executable |
-| `editor`, `watch`, `mcp` editor tools | Tabletop Simulator running with a save loaded (it serves the External Editor API on localhost) |
 | `cloud` | the Steam zip; Steam running and logged in as an account that owns Tabletop Simulator, same Windows user and elevation as Steam, Steam Cloud enabled |
 | `save check-urls`, `fetch-assets` | network access |
 
@@ -114,7 +102,6 @@ tools; see [MCP server](#mcp-server) for how to register it.
 - Whether the game picks up cloud index changes made while it runs has been
   checked only for upload and delete. Close the game before `cloud url
   --share` or `cloud restore --yes`.
-- Watch mode and Save & Play reload the game, so unsaved changes in it are lost.
 - Unofficial: ttskit uses undocumented parts of the game's cloud storage, which
   a game update could change. Back up before write commands (ttskit backs up the
   cloud index itself).
@@ -155,27 +142,9 @@ source <(ttskit completions bash)
 zsh and fish: save the output as `_ttskit` in a directory on your `fpath`, or
 as `~/.config/fish/completions/ttskit.fish`.
 
-## Editor commands
-
-`ttskit editor` talks to a running game through its External Editor API: `get-scripts`, `save-and-play`, `exec`, `send` and `console`. The game must be running; nothing here needs Steam. For example, watch the game's console while you work:
-
-```
-ttskit editor console --follow
-ttskit editor console --json            # one-shot, one JSON object per line
-```
-
-For a fast edit loop, `ttskit watch DIR [--include LIB...]` watches an unpacked directory and, after a debounced change, bundles the scripts and UI and sends them to the running game with Save & Play (which reloads it, so unsaved changes in the game are lost). The game's `print` output and Lua errors show in the same terminal. `--once` pushes a single time for editor tasks, `--pack-to SAVE.json` also writes the packed save on every change.
-
-```
-ttskit save unpack mysave.json -o mymod
-ttskit watch mymod --include lib
-```
+## Asset placeholders
 
 Sources can name pushed assets by `asset:{PATH}` placeholders (PATH relative to the project's local directory) instead of URLs. `ttskit save pack` resolves them from `ttskit.manifest.json` (config: `--config`, else `ttskit.toml` in the current directory) and refuses stale entries unless `--allow-stale`; `ttskit save unpack --assets` writes placeholders for URLs that exactly match a manifest entry. See [docs/pack-layout.md](docs/pack-layout.md#asset-placeholders).
-
-All subcommands share `--game-port`, `--editor-port`, `--timeout` and `--json`, and exit with 0 (success), 1 (failure), 2 (usage error) or 3 (the game is not reachable). Messages the game sends while no `ttskit` listener is running are lost. Details, observed behaviour and limits: [docs/editor-api.md](docs/editor-api.md).
-
-Shell completions are not generated yet (tracked in the issue tracker); until then `ttskit editor --help` and `ttskit editor <command> --help` list every flag.
 
 ## Checking asset URLs
 
@@ -459,16 +428,10 @@ the game and check that the images load, run `ttskit cloud status` and look at
 
 ## MCP server
 
-`ttskit mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server on stdio, so an AI assistant can work with the running game (read scripts, run Lua, push an edited tree with Save & Play, read the errors) and with the files of a mod project (inspect, lint, diff and check saves, rewrite URLs, build images, and manage the Steam Cloud). The editor tools are a client of the same External Editor API as the `editor` commands, with the same safeguards. The other tools run the same code as the matching CLI commands and return the JSON they print with `--json`.
+`ttskit mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server on stdio, so an AI assistant can work with the files of a mod project (inspect, lint, diff and check saves, rewrite URLs, build images, and manage the Steam Cloud). The tools run the same code as the matching CLI commands and return the JSON they print with `--json`.
 
 | Tool | What it does |
 | --- | --- |
-| `get_status` | Whether the game answers, the loaded save, ports and root |
-| `get_scripts` | Summary of all objects with a script or UI; with `guids`, their full text |
-| `execute_lua` | Run Lua in Global or an object and return prints and Lua errors |
-| `send_custom_message` | Send a JSON object to the game's `onExternalMessage` |
-| `get_console` | Read buffered `print` output, Lua errors, custom messages, saves and loads |
-| `save_and_play` | Send the scripts and UI of an unpacked tree and reload the game (plan first, then confirm) |
 | `save_scan` | List the asset URLs of a save, grouped by host (`cloud scan --json`) |
 | `save_lint` | Check a save for common mistakes (`save lint --json`) |
 | `save_diff` | Compare two saves semantically (`save diff --json`) |
@@ -486,7 +449,7 @@ the game and check that the images load, run `ttskit cloud status` and look at
 
 Which tools exist depends on the build:
 
-- The `image_*` tools exist only in builds with the `image` feature, and the `cloud_*` tools only in builds with the `steam` feature; other builds do not list them. The editor and save tools are in every build.
+- The `image_*` tools exist only in builds with the `image` feature, and the `cloud_*` tools only in builds with the `steam` feature; other builds do not list them. The save tools are in every build.
 - The cloud tools open Steam for each call, never at server start: Steam must be running and logged in, otherwise the call fails with the reason. Cloud calls run one at a time. They read the project config (`ttskit.toml` in the root by default) like the CLI. The index backups of upload and push go to the CLI's backup directory (`TTSKIT_BACKUP_DIR`, else the default); the assistant cannot choose it.
 - `image_check` findings and the files it could not read (`errors`) are in the JSON result, not tool errors, and `cloud_status` "not in sync" is a normal result (`in_sync` in the JSON).
 
@@ -494,17 +457,14 @@ Which tools exist depends on the build:
 
 Every tool that changes something works in two steps, so that nothing happens without a look at the plan:
 
-1. The `*_plan` tool (for Save & Play: the first `save_and_play` call) shows what would happen, as the CLI's dry-run JSON, and returns a `fingerprint`. It changes nothing.
+1. The `*_plan` tool shows what would happen, as the CLI's dry-run JSON, and returns a `fingerprint`. It changes nothing.
 2. The `*_apply` tool takes the same arguments plus that `fingerprint` and `confirm: true`. It computes the plan again from the current state and only acts if the fingerprint still matches. Otherwise it refuses, with nothing done, and returns the fresh plan; so a file or cloud change in between, a missing `confirm` or a wrong fingerprint all stop it. Plans with conflicts (sync) are never applied.
 
 Overwriting an existing output (`out`, `in_place`, a cloud file of the same name) is only possible through apply. Deleting is offered only in this form. `cloud_delete_plan` / `_apply` delete a cloud file or folder, and the optional `prune: true` (given to the plan and again to the apply) extends three tools: push also replaces changed cloud files and deletes cloud files that are not local (the cloud index is backed up first), pull moves local files that are not in the cloud folder to the recycle bin, and `image_build` deletes output files the pipeline no longer produces. Without `prune`, sync push and pull and `image_build` only add or update files. The plan lists everything that would be deleted, carries a `warning` when it deletes, and the fingerprint covers `prune`, so a plan made without it cannot be applied with it, or the other way round. A deleted cloud file cannot be restored: the index backup holds only the index, not file contents.
 
 Safeguards and limits:
 
-- `save_and_play` never sends on the first call: it returns the diff and a fingerprint of the plan. Only a second call with `confirm` set to that fingerprint sends, and only if the plan is still the same. Deleting a script or UI that the tree lacks also needs `allow_delete`.
-- Every path argument of every tool must be inside the server's root: the working directory, or `--root DIR`. Paths with `..`, absolute paths outside the root and symlinks leading out of it are refused. Only the `*_apply` tools write files (and `save_and_play` sends to the game).
-- The server holds the editor port (39998) for its whole life and buffers what the game sends, also between tool calls (1000 events and 4 MiB by default; `--console-buffer` changes the count). Every event has a sequence number, so `get_console` with `since` returns only what is new. While the server runs, `ttskit watch`, `ttskit editor console` and other editor integrations cannot receive from the game; if one of them already listens, the server still starts, but the editor tools fail with that reason (`get_status` shows `editorAvailable: false`) while the save tools keep working. See [docs/editor-api.md](docs/editor-api.md#ttskit-mcp) for integrations that listen on the wildcard address.
-- `--game-port`, `--editor-port` and `--timeout` work as for the `editor` commands.
+- Every path argument of every tool must be inside the server's root: the working directory, or `--root DIR`. Paths with `..`, absolute paths outside the root and symlinks leading out of it are refused. Only the `*_apply` tools write files.
 
 Claude Code, from the directory with the unpacked mod (writes `.mcp.json` for the project):
 
@@ -525,7 +485,7 @@ Any client that takes an `mcpServers` JSON configuration, such as Claude Desktop
 }
 ```
 
-Use the full path to `ttskit.exe` as `command` if it is not on `PATH`. Details: [docs/editor-api.md](docs/editor-api.md#ttskit-mcp).
+Use the full path to `ttskit.exe` as `command` if it is not on `PATH`.
 
 ## Steam Cloud
 

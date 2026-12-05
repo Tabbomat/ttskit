@@ -1,15 +1,14 @@
 # ttskit
 
 Public, MIT-licensed Rust workspace: an unofficial toolkit for Tabletop Simulator
-mod development (save pack/unpack, Steam Cloud management, External Editor API
-client, MCP server). GitHub: Tabbomat/ttskit.
+mod development (save pack/unpack, Steam Cloud management, MCP server). GitHub: Tabbomat/ttskit.
 
 ## Layout
 
 - `crates/ttskit-core`: save model, asset URL walker; no Steam dependency.
 - `crates/ttskit`: the `ttskit` binary (clap subcommands).
 - Steam-dependent code goes behind an optional feature or its own crate, so
-  pack/unpack and the editor tools build without `steam_api64.dll`.
+  pack/unpack and the other tools build without `steam_api64.dll`.
 
 ## Commands
 

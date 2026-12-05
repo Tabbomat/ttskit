@@ -89,8 +89,8 @@ verified against the game's own output.
 
 ## Manual check of `image deck object`
 
-2026-11-22, against a running game via the External Editor API
-(`ttskit editor exec`, `spawnObjectData` with the generated object):
+2026-11-22, against a running game (Lua `spawnObjectData` with the generated
+object):
 
 - A deck of 5 cards (sheet URLs of the deck above, `--nicknames-from-files`)
   spawned as a deck of type `Deck` with 5 cards; the nicknames were the file
