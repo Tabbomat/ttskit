@@ -1,12 +1,11 @@
 # ttskit
 
-An unofficial command line toolkit (and MCP server) for developing
+An unofficial command line toolkit for developing
 [Tabletop Simulator](https://store.steampowered.com/app/286160/Tabletop_Simulator/)
 mods. Not affiliated with or endorsed by Berserk Games.
 
 > **Status:** early development (v0.x); commands and output may change.
-> The `cloud`, `save`, `image` and `mcp` commands
-> work; see the issue tracker for the roadmap.
+> The `cloud`, `save` and `image` commands work; see the issue tracker for the roadmap.
 
 ## Features
 
@@ -26,7 +25,9 @@ mods. Not affiliated with or endorsed by Berserk Games.
 - **Save diff (done):** `save diff` shows which objects changed between two saves.
 - **Dead-link check (done):** `save check-urls` tells which asset URLs of a save no
   longer load.
-- **MCP server (done):** expose the save, image and cloud tools to AI assistants.
+- **Works with the game's MCP server:** ttskit handles the files; the game's own
+  CLI and MCP server (Tabletop Simulator 2.0) handle the running game. See
+  [docs/tts-mcp.md](docs/tts-mcp.md).
 
 ## Install
 
@@ -79,8 +80,8 @@ ttskit image check deck/
 ttskit image optimize deck/ --out-dir deck-small/
 ```
 
-**MCP server**: `ttskit mcp` lets an AI assistant use the project tools;
-see [MCP server](#mcp-server) for how to register it.
+**The running game** (scripts, Lua, loading saves): use the game's own CLI and
+MCP server; see [Using the game's MCP server](docs/tts-mcp.md).
 
 ## Requirements
 
@@ -425,67 +426,6 @@ throwaway project with a small save that uses two or three imgur images, run
 the game and check that the images load, run `ttskit cloud status` and look at
 `ttskit.manifest.json`; then run the command again on the new save, which must say
 `Nothing to rehost`.
-
-## MCP server
-
-`ttskit mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server on stdio, so an AI assistant can work with the files of a mod project (inspect, lint, diff and check saves, rewrite URLs, build images, and manage the Steam Cloud). The tools run the same code as the matching CLI commands and return the JSON they print with `--json`.
-
-| Tool | What it does |
-| --- | --- |
-| `save_scan` | List the asset URLs of a save, grouped by host (`cloud scan --json`) |
-| `save_lint` | Check a save for common mistakes (`save lint --json`) |
-| `save_diff` | Compare two saves semantically (`save diff --json`) |
-| `save_check_urls` | Request every asset URL of a save and report dead ones (`save check-urls --json`; uses the network) |
-| `manifest_show` | Show the asset manifest (`cloud manifest --json`) |
-| `save_rewrite_urls_plan` / `_apply` | Replace asset URLs in a save from a mapping or manifest (`save rewrite-urls`) |
-| `image_check` | Report images that are too large for the game (`image check --json`) |
-| `image_build_plan` / `_apply` | Build the images of the project config's pipeline; with `prune`, also delete stale outputs (`image build [--prune]`) |
-| `cloud_list` | List the Steam Cloud files, optionally of one folder (`cloud list --json`) |
-| `cloud_status` | Compare a local directory with a cloud folder (`cloud status --json`) |
-| `cloud_delete_plan` / `_apply` | Delete a cloud file or a whole folder, with an index backup first (`cloud delete`) |
-| `cloud_upload_plan` / `_apply` | Upload one local file to the cloud and record it in the manifest (`cloud upload`) |
-| `cloud_sync_push_plan` / `_apply` | Upload the new local files of the project config's folder; with `prune`, also replace changed and delete cloud-only files (`cloud sync push [--prune]`) |
-| `cloud_sync_pull_plan` / `_apply` | Download the cloud folder's files into the project's local directory; with `prune`, also recycle local-only files (`cloud sync pull [--prune]`) |
-
-Which tools exist depends on the build:
-
-- The `image_*` tools exist only in builds with the `image` feature, and the `cloud_*` tools only in builds with the `steam` feature; other builds do not list them. The save tools are in every build.
-- The cloud tools open Steam for each call, never at server start: Steam must be running and logged in, otherwise the call fails with the reason. Cloud calls run one at a time. They read the project config (`ttskit.toml` in the root by default) like the CLI. The index backups of upload and push go to the CLI's backup directory (`TTSKIT_BACKUP_DIR`, else the default); the assistant cannot choose it.
-- `image_check` findings and the files it could not read (`errors`) are in the JSON result, not tool errors, and `cloud_status` "not in sync" is a normal result (`in_sync` in the JSON).
-
-### Plan and apply
-
-Every tool that changes something works in two steps, so that nothing happens without a look at the plan:
-
-1. The `*_plan` tool shows what would happen, as the CLI's dry-run JSON, and returns a `fingerprint`. It changes nothing.
-2. The `*_apply` tool takes the same arguments plus that `fingerprint` and `confirm: true`. It computes the plan again from the current state and only acts if the fingerprint still matches. Otherwise it refuses, with nothing done, and returns the fresh plan; so a file or cloud change in between, a missing `confirm` or a wrong fingerprint all stop it. Plans with conflicts (sync) are never applied.
-
-Overwriting an existing output (`out`, `in_place`, a cloud file of the same name) is only possible through apply. Deleting is offered only in this form. `cloud_delete_plan` / `_apply` delete a cloud file or folder, and the optional `prune: true` (given to the plan and again to the apply) extends three tools: push also replaces changed cloud files and deletes cloud files that are not local (the cloud index is backed up first), pull moves local files that are not in the cloud folder to the recycle bin, and `image_build` deletes output files the pipeline no longer produces. Without `prune`, sync push and pull and `image_build` only add or update files. The plan lists everything that would be deleted, carries a `warning` when it deletes, and the fingerprint covers `prune`, so a plan made without it cannot be applied with it, or the other way round. A deleted cloud file cannot be restored: the index backup holds only the index, not file contents.
-
-Safeguards and limits:
-
-- Every path argument of every tool must be inside the server's root: the working directory, or `--root DIR`. Paths with `..`, absolute paths outside the root and symlinks leading out of it are refused. Only the `*_apply` tools write files.
-
-Claude Code, from the directory with the unpacked mod (writes `.mcp.json` for the project):
-
-```
-claude mcp add --scope project ttskit -- ttskit mcp
-```
-
-Any client that takes an `mcpServers` JSON configuration, such as Claude Desktop (`claude_desktop_config.json`) or a project `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "ttskit": {
-      "command": "ttskit",
-      "args": ["mcp", "--root", "C:\\path\\to\\mymod"]
-    }
-  }
-}
-```
-
-Use the full path to `ttskit.exe` as `command` if it is not on `PATH`.
 
 ## Steam Cloud
 

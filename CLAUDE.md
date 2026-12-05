@@ -1,7 +1,7 @@
 # ttskit
 
 Public, MIT-licensed Rust workspace: an unofficial toolkit for Tabletop Simulator
-mod development (save pack/unpack, Steam Cloud management, MCP server). GitHub: Tabbomat/ttskit.
+mod development (save pack/unpack, Steam Cloud management, image tools). GitHub: Tabbomat/ttskit.
 
 ## Layout
 
