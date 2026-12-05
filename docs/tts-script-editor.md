@@ -96,6 +96,11 @@ What was observed:
   `--lua-format legacy` they use the editor plugins' registry with names as
   written and no `LuaProject`, so the game treats them as Legacy (VSCode).
   See [pack-layout.md](pack-layout.md#bundling).
+- `ttskit save unpack --split-modules` splits bundles (Default ones
+  included, with the files of `LuaProject.Files`) into `script.lua` and a
+  `modules/` directory, much like the game's Project Folder export; `save
+  pack` bundles them again. See
+  [pack-layout.md](pack-layout.md#splitting-bundles-on-unpack).
 
 ### `LuaProject`
 

@@ -92,7 +92,7 @@ fn read_utf8(path: &Path) -> Result<String, PackError> {
 /// Splits a module name into path segments: `.` and `/` both separate
 /// directories when `dots` is set, otherwise only `/` does. Names that could
 /// leave the include directory are rejected.
-fn segments(name: &str, dots: bool) -> Option<Vec<&str>> {
+pub(crate) fn segments(name: &str, dots: bool) -> Option<Vec<&str>> {
     if name.is_empty() || name.contains(['\\', ':', '\0']) || name.starts_with('/') {
         return None;
     }

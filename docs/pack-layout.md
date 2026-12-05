@@ -363,6 +363,7 @@ the save and the output are never searched for in a game directory.
 | `--force --clean` | Also deletes the files listed in `files` of the previous `.ttskit/unpack.json` that this unpack does not create, and directories that this leaves empty. Nothing else is ever deleted. |
 | `--clean` without `--force` | Usage error. |
 | `--dry-run` | Prints `create`, `change` and `remove` lines and a summary, writes and deletes nothing. The same refusals apply, so a dry run predicts the real run. |
+| `--split-modules` | Bundled scripts are split into `script.lua` and `modules/` (see [Splitting bundles](#splitting-bundles-on-unpack)). |
 
 - `--clean` removes only regular files named in the previous metadata. Entries
   that are absolute, contain `..` or a backslash or a drive colon, or an
@@ -429,6 +430,43 @@ without `--include`, in the `--lua-format` given:
   nothing.
 - A `modules/` next to an inline `LuaScript`, with no `LuaScript`, or next
   to an already bundled `script.lua` is ignored with a warning.
+
+`save unpack --split-modules` writes `modules/` (below); it can also be
+written by hand.
+
+### Splitting bundles on unpack
+
+`ttskit save unpack SAVE -o DIR --split-modules` splits every bundled
+`LuaScript` (one containing `__bundle_register`; root and objects at any
+depth) into the unbundled form that `pack` bundles again:
+
+- The bundle is a prelude (any, for example the game's, the editor plugins'
+  or ttskit's), then blocks of a line
+  `__bundle_register("NAME", function(...)`, the body and a line `end)`, then
+  `return __bundle_require("__root")`.
+- `__root` becomes `script.lua`; every other module becomes
+  `modules/<path>.lua`, where dots and `/` in NAME both separate directories
+  (`lib.colors.hex` and `lib/colors/hex` are `modules/lib/colors/hex.lua`).
+  Bodies are written as they are in the bundle, without rewriting.
+- A module whose body is only `return require("OTHER")`, where OTHER is
+  registered and has the same path, is an alias and is dropped.
+- A Default-format `LuaProject.Files` entry without a registered module of
+  the same path becomes `modules/<path>.lua` too. `Files` is then removed
+  from `LuaProject` (pack computes it again); the other keys stay.
+- Module files are ordinary unpack output: listed in the metadata, with
+  their line ending style recorded (the bundle's), and covered by `--force`,
+  `--clean` and `--dry-run`.
+
+The bundle is kept whole in `script.lua`, `LuaProject` is left alone and a
+warning names the script and the reason (`split_skipped` in `--json`, with
+`path` and `reason`) when the bundle does not parse, has no `__root`, has a
+module name that is not a valid relative path, or has two modules (not
+aliases) with the same path.
+
+Packing a split tree gives an equivalent bundle, not the same bytes: the
+prelude is ttskit's, modules are registered in pack's order, `__root` comes
+last, and in the `default` format literal requires are rewritten to dotted
+names.
 
 ### Lua
 
@@ -528,7 +566,9 @@ valid, an unreadable file or invalid UTF-8 are errors as well.
   in the `default` format its `require` names are dotted.
 - Unpacking such a save writes the bundled text to `script.lua`. The round
   trip of a bundled save is therefore: edit the unbundled tree, pack with
-  `--include`, and do not unpack the result into the same tree.
+  `--include`, and do not unpack the result into the same tree. With
+  `--split-modules`, unpack writes `script.lua` and `modules/` instead
+  (modules that came from `--include` land in `modules/` as well).
 - Line endings follow the normal rules (LF by default; with `--keep-eol` the
   recorded style of the script file, applied to the whole bundle).
 

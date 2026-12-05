@@ -35,22 +35,25 @@ fn write_plan_lines(plan: &WritePlan, dry_run: bool, out: &mut dyn Write) -> std
 }
 
 /// Unpacks `save` into `output` and prints a summary to `out`. Warnings go
-/// to `err` in text mode; with `json` they are in the JSON (`mixed_eol`).
+/// to `err` in text mode; with `json` they are in the JSON (`mixed_eol`,
+/// `split_skipped`).
+#[allow(clippy::too_many_arguments)]
 pub fn unpack(
     save: &Path,
     output: &Path,
     safety: Safety,
     json: bool,
     assets: Option<&ttskit_core::AssetMap>,
+    split_modules: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), String> {
     let bytes = std::fs::read(save).map_err(|e| format!("cannot read {}: {e}", save.display()))?;
-    let unpacked = match assets {
-        Some(map) => ttskit_core::unpack_with_assets(&bytes, Eol::native(), map),
-        None => ttskit_core::unpack(&bytes, Eol::native()),
-    }
-    .map_err(|e| format!("{}: {e}", save.display()))?;
+    let empty = ttskit_core::AssetMap::new();
+    let options = ttskit_core::UnpackOptions { split_modules };
+    let unpacked =
+        ttskit_core::unpack_with(&bytes, Eol::native(), assets.unwrap_or(&empty), options)
+            .map_err(|e| format!("{}: {e}", save.display()))?;
     let options = WriteOptions {
         force: safety.force,
         clean: safety.clean,
@@ -77,6 +80,11 @@ pub fn unpack(
             "files": report.files,
             "mixed_eol": report.mixed_eol,
             "assets_mapped": report.assets_mapped,
+            "split_skipped": report
+                .split_skipped
+                .iter()
+                .map(|s| json!({"path": s.path, "reason": s.reason}))
+                .collect::<Vec<_>>(),
             "dry_run": safety.dry_run,
             "create": plan.create,
             "change": plan.change,
@@ -121,6 +129,14 @@ pub fn unpack(
             writeln!(
                 err,
                 "warning: {path} has mixed line endings; the majority style is recorded"
+            )
+            .map_err(io)?;
+        }
+        for skipped in &report.split_skipped {
+            writeln!(
+                err,
+                "warning: {} kept the whole bundle, not split into modules: {}",
+                skipped.path, skipped.reason
             )
             .map_err(io)?;
         }

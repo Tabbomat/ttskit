@@ -967,6 +967,11 @@ struct SaveUnpackCli {
     /// With --assets: the project config [default: ttskit.toml in the current directory if it exists]
     #[arg(long, value_name = "FILE", requires = "assets")]
     config: Option<PathBuf>,
+    /// Split bundled Lua scripts into script.lua and a modules/ directory
+    /// (save pack bundles them again; the packed bundle is then not
+    /// byte-identical)
+    #[arg(long)]
+    split_modules: bool,
     /// Print machine-readable JSON instead of text
     #[arg(long)]
     json: bool,
@@ -1326,6 +1331,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                     dry_run,
                     assets,
                     config,
+                    split_modules,
                     json,
                 }),
         } => {
@@ -1351,6 +1357,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 safety,
                 json,
                 map.as_ref(),
+                split_modules,
                 &mut out,
                 &mut err,
             )?;

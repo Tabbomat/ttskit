@@ -35,6 +35,6 @@ pub use save::{
     UrlRules, parse_map_tsv,
 };
 pub use unpack::{
-    OutputFile, UnpackError, UnpackReport, Unpacked, WriteOptions, WritePlan, unpack,
-    unpack_with_assets,
+    OutputFile, SplitSkipped, UnpackError, UnpackOptions, UnpackReport, Unpacked, WriteOptions,
+    WritePlan, unpack, unpack_with, unpack_with_assets,
 };

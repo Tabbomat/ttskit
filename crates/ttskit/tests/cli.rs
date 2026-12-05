@@ -351,6 +351,7 @@ fn save_unpack_json_has_the_documented_shape() {
             "files",
             "mixed_eol",
             "assets_mapped",
+            "split_skipped",
             "dry_run",
             "create",
             "change",
@@ -1270,4 +1271,80 @@ fn cloud_restore_json_failure_leaves_stdout_empty() {
 fn save_rehost_help_mentions_json() {
     let text = stdout(&ttskit(&["save", "rehost", "--help"]));
     assert!(text.contains("--json"), "{text}");
+}
+
+#[test]
+fn save_unpack_split_modules_writes_modules_and_reports_skipped_bundles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = "-- prelude\n__bundle_register(\"__root\", function(require, _LOADED, __bundle_register, __bundle_modules)\nrequire(\"lib.a\")\nend)\n__bundle_register(\"lib.a\", function(require, _LOADED, __bundle_register, __bundle_modules)\nreturn 1\nend)\nreturn __bundle_require(\"__root\")\n";
+    let broken =
+        "__bundle_register(\"main\", function()\nend)\nreturn __bundle_require(\"__root\")";
+    let save = tmp.path().join("save.json");
+    let value = serde_json::json!({
+        "LuaScript": bundle,
+        "ObjectStates": [{"Name": "Block", "GUID": "abc123", "LuaScript": broken}],
+    });
+    std::fs::write(&save, serde_json::to_vec(&value).unwrap()).unwrap();
+    let out = tmp.path().join("tree");
+    let output = ttskit(&[
+        "save",
+        "unpack",
+        save.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--split-modules",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let value = one_json(&output);
+    let skipped = value["split_skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{value}");
+    assert!(
+        skipped[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/script.lua"),
+        "{value}"
+    );
+    assert!(
+        skipped[0]["reason"].as_str().unwrap().contains("__root"),
+        "{value}"
+    );
+    let module = std::fs::read_to_string(out.join("modules/lib/a.lua")).unwrap();
+    assert_eq!(module, "return 1");
+    let root = std::fs::read_to_string(out.join("script.lua")).unwrap();
+    assert_eq!(root.trim_end(), "require(\"lib.a\")");
+
+    // Text mode: the warning goes to stderr.
+    let output = ttskit(&[
+        "save",
+        "unpack",
+        save.to_str().unwrap(),
+        "-o",
+        tmp.path().join("tree2").to_str().unwrap(),
+        "--split-modules",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("not split into modules"),
+        "{}",
+        stderr(&output)
+    );
+
+    // Without the flag the bundle stays whole.
+    let plain = tmp.path().join("plain");
+    let output = ttskit(&[
+        "save",
+        "unpack",
+        save.to_str().unwrap(),
+        "-o",
+        plain.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!plain.join("modules").exists());
+    assert!(
+        std::fs::read_to_string(plain.join("script.lua"))
+            .unwrap()
+            .contains("__bundle_register(\"lib.a\"")
+    );
 }

@@ -4,7 +4,7 @@
 //! `dir:contents`, ...) and returns the bytes of the save. It never writes
 //! anything; all errors are found before the caller writes the result.
 
-mod bundle;
+pub(crate) mod bundle;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;

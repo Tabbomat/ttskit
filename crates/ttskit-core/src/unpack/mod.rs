@@ -11,6 +11,7 @@
 
 pub mod eol;
 pub mod names;
+mod split;
 pub mod state;
 
 use std::io::{self, Write};
@@ -80,6 +81,30 @@ pub struct UnpackReport {
     pub mixed_eol: Vec<String>,
     /// URLs replaced by asset placeholders (see [`unpack_with_assets`]).
     pub assets_mapped: usize,
+    /// Bundled scripts that were not split although
+    /// [`UnpackOptions::split_modules`] was set.
+    pub split_skipped: Vec<SplitSkipped>,
+}
+
+/// A bundled script that [`unpack_with`] left whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitSkipped {
+    /// The `script.lua` that holds the whole bundle.
+    pub path: String,
+    /// Why it was not split.
+    pub reason: String,
+}
+
+/// Options for [`unpack_with`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnpackOptions {
+    /// Split every luabundle-style `LuaScript` (one containing
+    /// `__bundle_register`) into `script.lua` (the `__root` module) and
+    /// `modules/<path>.lua` files, the layout `pack` bundles again. The
+    /// entries of a Default-format `LuaProject.Files` become module files
+    /// too, and `Files` is removed. A bundle that cannot be split is kept
+    /// whole and listed in [`UnpackReport::split_skipped`].
+    pub split_modules: bool,
 }
 
 /// The result of [`unpack`]: the files to write, in write order, and a report.
@@ -302,6 +327,16 @@ pub fn unpack_with_assets(
     eol: Eol,
     assets: &AssetMap,
 ) -> Result<Unpacked, UnpackError> {
+    unpack_with(save_bytes, eol, assets, UnpackOptions::default())
+}
+
+/// Like [`unpack_with_assets`], with [`UnpackOptions`].
+pub fn unpack_with(
+    save_bytes: &[u8],
+    eol: Eol,
+    assets: &AssetMap,
+    options: UnpackOptions,
+) -> Result<Unpacked, UnpackError> {
     let save = Save::from_slice(save_bytes)?;
     let layout_eol = eol::detect_layout(save_bytes);
     let mut value = save.into_value();
@@ -316,6 +351,8 @@ pub fn unpack_with_assets(
         eol_records: Map::new(),
         mixed_eol: Vec::new(),
         pretty_state: Vec::new(),
+        split_modules: options.split_modules,
+        split_skipped: Vec::new(),
     };
     ctx.unpack_root(root);
     let mut unpacked = ctx.finish(layout_eol);
@@ -367,6 +404,8 @@ struct Ctx {
     eol_records: Map<String, Value>,
     mixed_eol: Vec<String>,
     pretty_state: Vec<String>,
+    split_modules: bool,
+    split_skipped: Vec<SplitSkipped>,
 }
 
 fn is_non_empty_string(value: Option<&Value>) -> bool {
@@ -429,7 +468,11 @@ impl Ctx {
 
     /// `LuaScript`, `XmlUI` and `LuaScriptState` of the root or an object.
     fn extract_texts(&mut self, map: &mut Map<String, Value>, dir: &str) {
+        let split = self.split_modules && self.split_script(map, dir);
         for (key, file) in [("LuaScript", "script.lua"), ("XmlUI", "ui.xml")] {
+            if key == "LuaScript" && split {
+                continue;
+            }
             if is_non_empty_string(map.get(key)) {
                 let Value::String(text) =
                     Self::replace_with_marker(map, key, format!("file:{file}"))
@@ -459,6 +502,55 @@ impl Ctx {
                 StateKind::Json | StateKind::Text => self.text_file(path, &text),
             }
         }
+    }
+
+    /// With `--split-modules`: writes a bundled `LuaScript` as `script.lua`
+    /// plus `modules/`, and removes `LuaProject.Files`. Returns false (and
+    /// records why, for a bundle) when the script is left to the normal path.
+    fn split_script(&mut self, map: &mut Map<String, Value>, dir: &str) -> bool {
+        let Some(Value::String(text)) = map.get("LuaScript") else {
+            return false;
+        };
+        if !text.contains("__bundle_register") {
+            return false;
+        }
+        let files = match map.get("LuaProject") {
+            Some(Value::Object(project))
+                if project.get("Format").and_then(Value::as_str) == Some("Default") =>
+            {
+                match project.get("Files") {
+                    Some(Value::Object(files)) => Some(files),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let path = format!("{dir}script.lua");
+        let parts = match split::split(&text.replace("\r\n", "\n"), files) {
+            Ok(parts) => parts,
+            Err(reason) => {
+                self.split_skipped.push(SplitSkipped { path, reason });
+                return false;
+            }
+        };
+        // Keep the line ending style of the bundle in the recorded styles.
+        let crlf = eol::detect(text).is_some_and(|s| s.eol == Eol::Crlf);
+        let style = |s: &str| {
+            if crlf {
+                s.replace('\n', "\r\n")
+            } else {
+                s.to_owned()
+            }
+        };
+        Self::replace_with_marker(map, "LuaScript", "file:script.lua".to_owned());
+        if let Some(Value::Object(project)) = map.get_mut("LuaProject") {
+            project.shift_remove("Files");
+        }
+        self.text_file(path, &style(&parts.root));
+        for (module, source) in &parts.modules {
+            self.text_file(format!("{dir}modules/{module}.lua"), &style(source));
+        }
+        true
     }
 
     /// `TabStates` of the root: the `body` of each entry.
@@ -576,6 +668,7 @@ impl Ctx {
             files: self.files.len(),
             mixed_eol: self.mixed_eol,
             assets_mapped: 0,
+            split_skipped: self.split_skipped,
         };
         Unpacked {
             files: self.files,
