@@ -34,7 +34,8 @@ fn write_plan_lines(plan: &WritePlan, dry_run: bool, out: &mut dyn Write) -> std
     Ok(())
 }
 
-/// Unpacks `save` into `output` and prints a summary to `out`.
+/// Unpacks `save` into `output` and prints a summary to `out`. Warnings go
+/// to `err` in text mode; with `json` they are in the JSON (`mixed_eol`).
 pub fn unpack(
     save: &Path,
     output: &Path,
@@ -42,6 +43,7 @@ pub fn unpack(
     json: bool,
     assets: Option<&ttskit_core::AssetMap>,
     out: &mut dyn Write,
+    err: &mut dyn Write,
 ) -> Result<(), String> {
     let bytes = std::fs::read(save).map_err(|e| format!("cannot read {}: {e}", save.display()))?;
     let unpacked = match assets {
@@ -114,9 +116,10 @@ pub fn unpack(
             )
             .map_err(io)?;
         }
+        out.flush().map_err(io)?;
         for path in &report.mixed_eol {
             writeln!(
-                out,
+                err,
                 "warning: {path} has mixed line endings; the majority style is recorded"
             )
             .map_err(io)?;

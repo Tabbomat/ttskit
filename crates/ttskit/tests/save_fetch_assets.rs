@@ -210,7 +210,7 @@ fn dry_run_creates_nothing() {
 }
 
 #[test]
-fn failures_exit_2_but_the_rest_is_downloaded() {
+fn failures_exit_3_but_the_rest_is_downloaded() {
     let port = serve();
     let base = format!("http://127.0.0.1:{port}");
     let dir = tempfile::tempdir().unwrap();
@@ -224,7 +224,7 @@ fn failures_exit_2_but_the_rest_is_downloaded() {
         ],
     );
     let output = run(&save, &out, &[]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     let text = stdout(&output);
     assert!(
         text.contains(&format!("failed: {base}/missing.png: ")),
@@ -258,7 +258,7 @@ fn max_size_rejects_big_files_with_and_without_content_length() {
         ],
     );
     let output = run(&save, &out, &["--max-size", "1k", "--json"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     let report = json(&output);
     assert_eq!(report["downloaded"].as_array().unwrap().len(), 1);
     let failed = report["failed"].as_array().unwrap();
@@ -347,7 +347,7 @@ fn json_output_shape() {
         ],
     );
     let output = run(&save, &out, &["--json"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     let report = json(&output);
     let mut keys: Vec<&str> = report
         .as_object()
@@ -512,7 +512,7 @@ fn a_dead_url_is_recovered_from_the_cache() {
 }
 
 #[test]
-fn offline_makes_no_request_and_exits_2_for_a_miss() {
+fn offline_makes_no_request_and_exits_3_for_a_miss() {
     let (port, count) = serve_counting();
     let base = format!("http://127.0.0.1:{port}");
     let dir = tempfile::tempdir().unwrap();
@@ -526,7 +526,7 @@ fn offline_makes_no_request_and_exits_2_for_a_miss() {
         &out,
         &["--cache-dir", mods.to_str().unwrap(), "--offline"],
     );
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     let text = stdout(&output);
     assert!(text.contains("1 of them found in the cache"), "{text}");
     assert!(text.contains("1 not in the cache (will fail)"), "{text}");

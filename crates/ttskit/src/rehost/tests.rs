@@ -146,6 +146,7 @@ impl Project {
             in_scripts: false,
             yes: true,
             dry_run: false,
+            json: false,
             fetch: FetchConfig {
                 backoff: Duration::ZERO,
                 ..FetchConfig::default()
@@ -474,4 +475,171 @@ fn the_output_save_keeps_its_layout_except_the_urls() {
     let new = project.read("save.rehosted.json");
     let expected = save_text(&[A]).replace(A, &face_urls(&new)[0]);
     assert_eq!(new, expected);
+}
+
+fn run_json(
+    project: &Project,
+    options: Options,
+    cloud: &mut MemoryCloud,
+    web: &Web,
+) -> (Run, Value) {
+    let options = Options {
+        json: true,
+        ..options
+    };
+    let r = run_with(options, cloud, web, true, &project.path("backups"));
+    let value: Value = serde_json::from_str(&r.text)
+        .unwrap_or_else(|e| panic!("not one JSON value ({e}): {}", r.text));
+    (r, value)
+}
+
+#[test]
+fn json_reports_a_full_run() {
+    let project = Project::new(&[A, B, SAME_AS_A]);
+    let web = Web::default()
+        .with(A, PNG_A)
+        .with(B, PNG_B)
+        .with(SAME_AS_A, PNG_A);
+    let mut cloud = MemoryCloud::new();
+    let (r, value) = run_json(&project, project.options(), &mut cloud, &web);
+    assert_eq!(r.result, Ok(Status::Clean), "{}", r.text);
+    assert_eq!(value["dry_run"], false);
+    assert_eq!(value["done"], true);
+    assert_eq!(value["written"], true);
+    assert_eq!(value["total"], 3);
+    assert_eq!(value["own"], 0);
+    assert_eq!(value["not_selected"], 0);
+    assert_eq!(value["cloud_folder"], "MyGame/rehosted/files");
+    assert!(
+        value["out"]
+            .as_str()
+            .unwrap()
+            .ends_with("save.rehosted.json")
+    );
+    assert!(
+        value["manifest"]
+            .as_str()
+            .unwrap()
+            .ends_with("ttskit.manifest.json")
+    );
+    let urls = value["urls"].as_array().unwrap();
+    assert_eq!(urls.len(), 3);
+    assert_eq!(urls[0]["url"], SAME_AS_A);
+    assert_eq!(urls[0]["size"], PNG_A.len());
+    assert_eq!(urls[0]["downloaded"], false);
+    assert_eq!(value["download_size"], 2 * PNG_A.len() + PNG_B.len());
+    assert_eq!(value["downloaded"].as_array().unwrap().len(), 3);
+    assert_eq!(value["failed"], json!([]));
+    // Identical content is one upload.
+    let uploaded = value["uploaded"].as_array().unwrap();
+    assert_eq!(uploaded.len(), 2);
+    assert!(
+        uploaded
+            .iter()
+            .all(|u| u.as_str().unwrap().starts_with("MyGame/rehosted/files/")),
+        "{uploaded:?}"
+    );
+    assert!(value["backup"].is_string() || value["backup"].is_null());
+    assert_eq!(value["replaced"], 3);
+    let rewritten = value["rewritten"].as_array().unwrap();
+    assert_eq!(rewritten.len(), 3);
+    let new_urls = face_urls(&project.read("save.rehosted.json"));
+    for rule in rewritten {
+        assert!(new_urls.iter().any(|u| *u == rule["new"]), "{rule}");
+    }
+}
+
+#[test]
+fn json_dry_run_has_the_plan_and_changes_nothing() {
+    let project = Project::new(&[A, B]);
+    let mut web = Web::default().with(A, PNG_A).with(B, PNG_B);
+    web.no_length.push(B.to_owned());
+    let mut cloud = MemoryCloud::new();
+    let mut options = project.options();
+    options.dry_run = true;
+    options.yes = false;
+    let (r, value) = run_json(&project, options, &mut cloud, &web);
+    assert_eq!(r.result, Ok(Status::Clean), "{}", r.text);
+    assert!(web.gets().is_empty());
+    assert!(cloud.mutating_calls().is_empty());
+    assert!(!project.path("save.rehosted.json").exists());
+    assert_eq!(value["dry_run"], true);
+    assert_eq!(value["done"], false);
+    assert_eq!(value["written"], false);
+    // The planned destination, not written.
+    assert!(
+        value["out"]
+            .as_str()
+            .unwrap()
+            .ends_with("save.rehosted.json")
+    );
+    assert!(value["quota"].is_object());
+    assert_eq!(
+        value["urls"],
+        json!([
+            {"url": A, "count": 1, "downloaded": false, "size": PNG_A.len(),
+             "size_unknown": null, "target": null},
+            {"url": B, "count": 1, "downloaded": false, "size": null,
+             "size_unknown": value["urls"][1]["size_unknown"], "target": null},
+        ])
+    );
+    assert!(value["urls"][1]["size_unknown"].is_string());
+    assert_eq!(value["download_size"], PNG_A.len());
+    assert_eq!(value["unknown_sizes"], 1);
+    assert_eq!(value["uploaded"], json!([]));
+}
+
+#[test]
+fn json_lists_failed_urls_and_keeps_the_status() {
+    let project = Project::new(&[A, DEAD]);
+    let web = Web::default().with(A, PNG_A);
+    let mut cloud = MemoryCloud::new();
+    let (r, value) = run_json(&project, project.options(), &mut cloud, &web);
+    assert_eq!(r.result, Ok(Status::Problems), "{}", r.text);
+    let failed = value["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["url"], DEAD);
+    assert!(failed[0]["reason"].is_string());
+    assert_eq!(value["written"], true);
+
+    // Nothing downloadable: still one JSON object.
+    let project = Project::new(&[DEAD]);
+    let mut cloud = MemoryCloud::new();
+    let (r, value) = run_json(&project, project.options(), &mut cloud, &Web::default());
+    assert_eq!(r.result, Ok(Status::Problems), "{}", r.text);
+    assert_eq!(value["done"], false);
+    assert_eq!(value["written"], false);
+}
+
+#[test]
+fn json_is_printed_before_a_manifest_error() {
+    let project = Project::new(&[A]);
+    // A directory where the manifest file should be cannot be written.
+    std::fs::create_dir(project.path("ttskit.manifest.json")).unwrap();
+    let web = Web::default().with(A, PNG_A);
+    let mut cloud = MemoryCloud::new();
+    let (r, value) = run_json(&project, project.options(), &mut cloud, &web);
+    let err = r.result.expect_err("the manifest cannot be updated");
+    assert!(err.contains("manifest"), "{err}");
+    assert_eq!(value["manifest"], Value::Null);
+    assert_eq!(value["written"], true);
+}
+
+#[test]
+fn json_failure_prints_nothing() {
+    let project = Project::new(&[A]);
+    let web = Web::default().with(A, PNG_A);
+    let mut cloud = MemoryCloud::new().with_quota(4);
+    let r = run_with(
+        Options {
+            json: true,
+            ..project.options()
+        },
+        &mut cloud,
+        &web,
+        true,
+        &project.path("backups"),
+    );
+    assert!(r.result.is_err());
+    assert_eq!(r.text, "");
 }

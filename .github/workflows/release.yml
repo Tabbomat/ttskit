@@ -41,7 +41,7 @@ jobs:
         run: |
           $name = "ttskit-${{ github.ref_name }}-windows-x64"
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
-          Copy-Item target/release/ttskit.exe, README.md, LICENSE "dist/$name"
+          Copy-Item target/release/ttskit.exe, README.md, AGENTS.md, LICENSE "dist/$name"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
 
       - name: Build (Steam)
@@ -55,7 +55,7 @@ jobs:
           $dll = Get-ChildItem target/release/build -Recurse -Filter steam_api64.dll |
             Where-Object { $_.FullName -match 'steamworks-sys' } | Select-Object -First 1
           if (-not $dll) { throw "steam_api64.dll not found in the build output" }
-          Copy-Item target/release/ttskit.exe, $dll.FullName, README.md, LICENSE "dist/$name"
+          Copy-Item target/release/ttskit.exe, $dll.FullName, README.md, AGENTS.md, LICENSE "dist/$name"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
 
       - name: Checksums

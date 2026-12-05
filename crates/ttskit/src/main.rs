@@ -21,6 +21,12 @@ use clap_complete::Shell;
 use cloud::connect;
 use ttskit_cloud::BackupStore;
 
+/// Exit code of a run that worked but found something: lint findings, image
+/// check findings, dead URLs, differing saves, failed downloads, a cloud
+/// folder out of sync. The full table: 0 success, 1 failure (error on
+/// stderr), 2 usage error (clap's default), 3 findings.
+const EXIT_FINDINGS: u8 = 3;
+
 /// Unofficial command line toolkit for Tabletop Simulator mod development.
 #[derive(Parser)]
 #[command(version, about, arg_required_else_help = true)]
@@ -83,8 +89,8 @@ enum ImageCommand {
     /// but other tools may not) and alpha-opaque (an alpha channel in which
     /// every pixel is fully opaque; only checked for png and webp, which means
     /// decoding them). Takes files and directories (scanned recursively).
-    /// Exit status: 0 without findings, 2 with findings, 1 if a file could not
-    /// be read (this wins over 2). To fix oversized images, see `image resize`.
+    /// Exit status: 0 without findings, 3 with findings, 1 if a file could not
+    /// be read (this wins over 3). To fix oversized images, see `image resize`.
     Check(ImageCheckCli),
     /// Convert images to PNG or JPEG, the formats Tabletop Simulator loads
     ///
@@ -638,7 +644,7 @@ enum SaveCommand {
     /// 429 and 5xx. Results: ok, redirect (the target loads), dead (HTTP
     /// error), unreachable (network error or timeout) and skipped (excluded
     /// by --host / --skip-host). Exit status: 0 when nothing is dead or
-    /// unreachable, 2 when something is, 1 on errors.
+    /// unreachable, 3 when something is, 1 on errors.
     CheckUrls(SaveCheckUrlsCli),
     /// Download the asset URLs of a save into a local directory (needs the network)
     ///
@@ -649,7 +655,7 @@ enum SaveCommand {
     /// instead of a file are rejected. With --cache-dir (the game's Mods
     /// folder) files found there are copied first and only the rest is
     /// downloaded; --offline then never uses the network. The save is not
-    /// modified. Exit status: 0 when everything is present, 2 when a URL failed (the rest is still
+    /// modified. Exit status: 0 when everything is present, 3 when a URL failed (the rest is still
     /// downloaded) or the index could not be written, 1 on errors.
     FetchAssets(SaveFetchAssetsCli),
     /// Replace asset URLs in a save from a mapping (local only)
@@ -684,7 +690,7 @@ enum SaveCommand {
     /// fetched or uploaded again. The save is written only after all uploads
     /// succeeded, to SAVE.rehosted.json unless --out is given; replacing the
     /// input needs --in-place --yes. URLs that fail to download stay as they
-    /// are (exit status 2). Only rehost assets you may redistribute. Add
+    /// are (exit status 3). Only rehost assets you may redistribute. Add
     /// <folder>/index.json to [local] ignore so `cloud sync push` does not
     /// upload the download index.
     Rehost(SaveRehostCli),
@@ -700,7 +706,7 @@ enum SaveCommand {
     /// (off), --warn and --deny (severity) override single rules. Only
     /// findings at or above --level (default warning) are shown and counted.
     /// Findings are grouped by owning object. Exit status: 0 when nothing is
-    /// shown, 2 when there are findings, 1 on errors (unreadable save, bad
+    /// shown, 3 when there are findings, 1 on errors (unreadable save, bad
     /// config, unknown rule id).
     Lint(SaveLintCli),
     /// Show which objects changed between two saves (local only)
@@ -713,7 +719,7 @@ enum SaveCommand {
     /// --tolerance is given (transform values only). Objects with a missing or
     /// repeated GUID are reported as ambiguous and paired by position in
     /// their parent list. Unpack both saves and use a file diff to review
-    /// scripts line by line. Exit status: 0 when equal, 2 when different, 1
+    /// scripts line by line. Exit status: 0 when equal, 3 when different, 1
     /// on errors.
     Diff(SaveDiffCli),
 }
@@ -853,6 +859,9 @@ struct SaveRehostCli {
     /// Directory for the index backups [default: <local app data>/ttskit/cloud-backups]
     #[arg(long, env = "TTSKIT_BACKUP_DIR", value_name = "DIR")]
     backup_dir: Option<PathBuf>,
+    /// Print the plan and the result as one JSON object (the question still goes to stderr)
+    #[arg(long)]
+    json: bool,
 }
 #[derive(clap::Args)]
 struct SaveFetchAssetsCli {
@@ -1043,6 +1052,9 @@ struct CloudRestoreCli {
     /// Directory holding the backups [default: <local app data>/ttskit/cloud-backups]
     #[arg(long, env = "TTSKIT_BACKUP_DIR", value_name = "DIR")]
     backup_dir: Option<PathBuf>,
+    /// Print machine-readable JSON instead of text
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -1306,12 +1318,21 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 None
             };
             let mut out = std::io::stdout().lock();
+            let mut err = std::io::stderr().lock();
             let safety = save::Safety {
                 force,
                 clean,
                 dry_run,
             };
-            save::unpack(&save, &output, safety, json, map.as_ref(), &mut out)?;
+            save::unpack(
+                &save,
+                &output,
+                safety,
+                json,
+                map.as_ref(),
+                &mut out,
+                &mut err,
+            )?;
             out.flush().map_err(|e| e.to_string().into())
         }
         Command::Save {
@@ -1369,13 +1390,14 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                     backup,
                     yes,
                     backup_dir,
+                    json,
                 }),
         } => {
             let dir = cloud::backup_dir(backup_dir).map_err(|e| e.to_string())?;
             let store = BackupStore::new(dir);
             let mut out = std::io::stdout().lock();
             match backup {
-                None => cloud::list_backups(&store, &mut out).map_err(|e| e.to_string())?,
+                None => cloud::list_backups(&store, json, &mut out).map_err(|e| e.to_string())?,
                 Some(name) => {
                     // Validate the name before connecting to Steam.
                     let backup = store.get(&name).map_err(|e| e.to_string())?;
@@ -1385,6 +1407,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                         &store,
                         &backup,
                         yes,
+                        json,
                         SystemTime::now(),
                         &mut out,
                     )
@@ -1439,6 +1462,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 manifest,
             };
             let mut out = std::io::stdout().lock();
+            let mut err = std::io::stderr().lock();
             cloud::upload_file(
                 backend.as_mut(),
                 &store,
@@ -1447,6 +1471,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 &cloud::format_date(&jiff::Zoned::now()),
                 &mut ask_on_terminal,
                 &mut out,
+                &mut err,
             )
             .map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string().into())
@@ -1469,6 +1494,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
             };
             let mut backend = connect()?;
             let mut out = std::io::stdout().lock();
+            let mut err = std::io::stderr().lock();
             cloud::delete_files(
                 backend.as_mut(),
                 &store,
@@ -1477,6 +1503,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 json,
                 SystemTime::now(),
                 &mut out,
+                &mut err,
             )
             .map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string().into())
@@ -1700,12 +1727,12 @@ fn run_simple(command: Command) -> Result<(), CliError> {
     }
 }
 
-/// Exit code of `cloud status`: 0 in sync, 2 otherwise.
+/// Exit code of `cloud status`: 0 in sync, [`EXIT_FINDINGS`] otherwise.
 fn status_exit_code(in_sync: bool) -> ExitCode {
     if in_sync {
         ExitCode::SUCCESS
     } else {
-        ExitCode::from(2)
+        ExitCode::from(EXIT_FINDINGS)
     }
 }
 
@@ -1787,7 +1814,7 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
             stdout.flush().map_err(|e| e.to_string())?;
             Ok(match status {
                 image::CheckStatus::Clean => ExitCode::SUCCESS,
-                image::CheckStatus::Findings => ExitCode::from(2),
+                image::CheckStatus::Findings => ExitCode::from(EXIT_FINDINGS),
                 image::CheckStatus::Errors => ExitCode::FAILURE,
             })
         }
@@ -2155,7 +2182,7 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
             out.flush().map_err(|e| e.to_string())?;
             Ok(match status {
                 check_urls::CheckStatus::Clean => ExitCode::SUCCESS,
-                check_urls::CheckStatus::Problems => ExitCode::from(2),
+                check_urls::CheckStatus::Problems => ExitCode::from(EXIT_FINDINGS),
             })
         }
         Command::Save {
@@ -2192,7 +2219,7 @@ fn run_diff(args: SaveDiffCli) -> Result<ExitCode, CliError> {
     out.flush().map_err(|e| e.to_string())?;
     Ok(match status {
         diff::Status::Equal => ExitCode::SUCCESS,
-        diff::Status::Different => ExitCode::from(2),
+        diff::Status::Different => ExitCode::from(EXIT_FINDINGS),
     })
 }
 
@@ -2200,7 +2227,7 @@ fn run_diff(args: SaveDiffCli) -> Result<ExitCode, CliError> {
 fn run_lint(args: SaveLintCli) -> Result<ExitCode, CliError> {
     let mut out = std::io::stdout().lock();
     if args.list_rules {
-        lint::list_rules(&mut out)?;
+        lint::list_rules(args.json, &mut out)?;
         out.flush().map_err(|e| e.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -2218,7 +2245,7 @@ fn run_lint(args: SaveLintCli) -> Result<ExitCode, CliError> {
     out.flush().map_err(|e| e.to_string())?;
     Ok(match status {
         lint::Status::Clean => ExitCode::SUCCESS,
-        lint::Status::Findings => ExitCode::from(2),
+        lint::Status::Findings => ExitCode::from(EXIT_FINDINGS),
     })
 }
 
@@ -2257,6 +2284,7 @@ fn run_rehost(args: SaveRehostCli) -> Result<ExitCode, CliError> {
         in_scripts: args.in_scripts,
         yes: args.yes,
         dry_run: args.dry_run,
+        json: args.json,
         fetch: ttskit_core::FetchConfig {
             concurrency: args.concurrency as usize,
             per_host: args.per_host as usize,
@@ -2282,7 +2310,7 @@ fn run_rehost(args: SaveRehostCli) -> Result<ExitCode, CliError> {
     out.flush().map_err(|e| e.to_string())?;
     Ok(match status {
         rehost::Status::Clean => ExitCode::SUCCESS,
-        rehost::Status::Problems => ExitCode::from(2),
+        rehost::Status::Problems => ExitCode::from(EXIT_FINDINGS),
     })
 }
 
@@ -2313,7 +2341,7 @@ fn run_fetch_assets(args: SaveFetchAssetsCli) -> Result<ExitCode, CliError> {
     out.flush().map_err(|e| e.to_string())?;
     Ok(match status {
         fetch_assets::FetchStatus::Clean => ExitCode::SUCCESS,
-        fetch_assets::FetchStatus::Problems => ExitCode::from(2),
+        fetch_assets::FetchStatus::Problems => ExitCode::from(EXIT_FINDINGS),
     })
 }
 
@@ -2573,7 +2601,7 @@ mod tests {
     #[test]
     fn status_exit_codes() {
         assert_eq!(status_exit_code(true), ExitCode::SUCCESS);
-        assert_eq!(status_exit_code(false), ExitCode::from(2));
+        assert_eq!(status_exit_code(false), ExitCode::from(3));
     }
 
     fn parse_build(args: &[&str]) -> Result<(PathBuf, bool, bool, bool, bool), clap::Error> {

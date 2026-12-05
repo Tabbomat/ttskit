@@ -55,10 +55,10 @@ fn code(o: &Output) -> i32 {
 }
 
 #[test]
-fn findings_exit_2_and_are_grouped_by_object() {
+fn findings_exit_3_and_are_grouped_by_object() {
     let d = Dir::new();
     let o = d.run(&["save.json"]);
-    assert_eq!(code(&o), 2, "{}", err(&o));
+    assert_eq!(code(&o), 3, "{}", err(&o));
     let t = text(&o);
     assert!(
         t.contains("Deck (aaaaaa)\n  warning  position-out-of-bounds  ObjectStates[0]: "),
@@ -91,7 +91,7 @@ fn clean_save_exits_0() {
 fn level_filters_what_is_shown_and_counted() {
     let d = Dir::new();
     let o = d.run(&["save.json", "--level", "error"]);
-    assert_eq!(code(&o), 2);
+    assert_eq!(code(&o), 3);
     let t = text(&o);
     assert!(t.contains("duplicate-guid") && !t.contains("position-out-of-bounds"));
     let o = d.run(&["save.json", "--level", "info"]);
@@ -121,7 +121,7 @@ fn allow_warn_and_deny_override_rules() {
         "--deny",
         "position-out-of-bounds",
     ]);
-    assert_eq!(code(&o), 2);
+    assert_eq!(code(&o), 3);
     assert!(text(&o).contains("error    position-out-of-bounds"));
     let o = d.run(&["save.json", "--warn", "duplicate-guid", "--level", "error"]);
     assert_eq!(code(&o), 0, "{}", text(&o));
@@ -150,11 +150,11 @@ fn config_file_rules_and_state_limit() {
     );
     let o = d.run(&["save.json", "--config", &d.path("lint.toml")]);
     let t = text(&o);
-    assert_eq!(code(&o), 2);
+    assert_eq!(code(&o), 3);
     assert!(!t.contains("duplicate-guid"), "{t}");
     assert!(t.contains("error    position-out-of-bounds"), "{t}");
     let o = d.run(&["state.json", "--config", &d.path("lint.toml")]);
-    assert_eq!(code(&o), 2);
+    assert_eq!(code(&o), 3);
     assert!(text(&o).contains("large-script-state"));
     // The command line wins over the file.
     let o = d.run(&[
@@ -213,7 +213,7 @@ fn unreadable_and_invalid_saves_are_errors() {
 fn json_output_shape() {
     let d = Dir::new();
     let o = d.run(&["save.json", "--json", "--level", "info"]);
-    assert_eq!(code(&o), 2);
+    assert_eq!(code(&o), 3);
     let v: serde_json::Value = serde_json::from_str(&text(&o)).unwrap();
     assert_eq!(v["save"], "save.json");
     assert_eq!(v["level"], "info");

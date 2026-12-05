@@ -45,10 +45,10 @@ fn stdout(o: &Output) -> String {
 }
 
 #[test]
-fn different_saves_exit_2_and_list_changes() {
+fn different_saves_exit_3_and_list_changes() {
     let d = Dir::new();
     let out = d.run(&["old.json", "new.json"]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(3));
     let text = stdout(&out);
     assert!(text.contains("Fresh (dddddd)"), "{text}");
     assert!(text.contains("Gone (cccccc)"), "{text}");
@@ -75,7 +75,7 @@ fn tolerance_hides_small_transform_changes() {
         "b.json",
         r#"{"ObjectStates":[{"GUID":"aaaaaa","Transform":{"posX":1.001}}]}"#,
     );
-    assert_eq!(d.run(&["a.json", "b.json"]).status.code(), Some(2));
+    assert_eq!(d.run(&["a.json", "b.json"]).status.code(), Some(3));
     assert_eq!(
         d.run(&["a.json", "b.json", "--tolerance", "0.01"])
             .status
@@ -89,7 +89,7 @@ fn json_output_parses_and_is_stable() {
     let d = Dir::new();
     let first = d.run(&["old.json", "new.json", "--json"]);
     let second = d.run(&["old.json", "new.json", "--json"]);
-    assert_eq!(first.status.code(), Some(2));
+    assert_eq!(first.status.code(), Some(3));
     assert_eq!(first.stdout, second.stdout);
     let value: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
     assert!(value["objects"].is_array());

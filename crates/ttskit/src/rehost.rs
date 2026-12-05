@@ -25,6 +25,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde_json::{Value, json};
 use ttskit_cloud::{
     BackupStore, CloudBackend, CloudIndex, IgnoreSet, LocalFile, ManifestEntry, ProjectConfig,
     UgcUrl, format_size, normalize_folder, sha1_hex,
@@ -58,6 +59,8 @@ pub struct Options {
     pub in_scripts: bool,
     pub yes: bool,
     pub dry_run: bool,
+    /// Print one JSON object at the end instead of text.
+    pub json: bool,
     /// Download settings; `only_hosts` and `skip_hosts` are set from
     /// `hosts` and `skip_hosts` by [`prepare`].
     pub fetch: FetchConfig,
@@ -277,6 +280,87 @@ fn write_plan(
     )
 }
 
+/// One planned URL for `--json`.
+fn row_json(target: &str, row: &Row) -> Value {
+    let (downloaded, size, unknown, file) = match &row.state {
+        State::Present(entry) => (
+            true,
+            Some(entry.size),
+            None,
+            Some(format!("{target}/{}", file_name(&entry.file))),
+        ),
+        State::New(Size::Known(n)) => (false, Some(*n), None, None),
+        State::New(Size::Unknown(reason)) => (false, None, Some(reason.clone()), None),
+    };
+    json!({
+        "url": row.url,
+        "count": row.count,
+        "downloaded": downloaded,
+        "size": size,
+        "size_unknown": unknown,
+        "target": file,
+    })
+}
+
+/// What `--json` prints; filled in as the run goes on.
+#[derive(Default)]
+struct Report {
+    total: usize,
+    own: usize,
+    not_selected: usize,
+    urls: Vec<Value>,
+    download_size: u64,
+    unknown_sizes: usize,
+    quota: Option<ttskit_cloud::Quota>,
+    done: bool,
+    downloaded: Vec<String>,
+    failed: Vec<Value>,
+    index_error: Option<String>,
+    uploaded: Vec<Value>,
+    backup: Value,
+    manifest: Option<String>,
+    rewritten: Vec<Value>,
+    replaced: usize,
+    scripts_skipped: usize,
+    written: bool,
+    /// An error to return after the output is printed.
+    deferred_error: Option<String>,
+}
+
+fn slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+impl Report {
+    fn to_json(&self, p: &Prepared) -> Value {
+        json!({
+            "save": slashes(&p.options.save),
+            "out": p.destination.as_deref().map(slashes),
+            "cloud_folder": format!("{}/files", p.cloud_folder),
+            "local_dir": slashes(&p.local_dir),
+            "dry_run": p.options.dry_run,
+            "total": self.total,
+            "own": self.own,
+            "not_selected": self.not_selected,
+            "urls": self.urls,
+            "download_size": self.download_size,
+            "unknown_sizes": self.unknown_sizes,
+            "quota": cloud::quota_json(self.quota),
+            "done": self.done,
+            "downloaded": self.downloaded,
+            "failed": self.failed,
+            "index_error": self.index_error,
+            "uploaded": self.uploaded,
+            "backup": self.backup,
+            "manifest": self.manifest,
+            "rewritten": self.rewritten,
+            "replaced": self.replaced,
+            "scripts_skipped": self.scripts_skipped,
+            "written": self.written,
+        })
+    }
+}
+
 /// The cloud URLs of the user's own cloud, as `(handle, SHA1)`.
 fn own_cloud(index: &CloudIndex) -> HashSet<(u64, String)> {
     index
@@ -292,6 +376,10 @@ fn is_own(url: &str, own: &HashSet<(u64, String)>) -> bool {
 }
 
 /// Runs the command: plan, confirmation, download, upload, rewrite.
+///
+/// With `--json` only one JSON object is printed, at the end; the question
+/// still goes to `confirm`. On an error nothing is printed, except that a
+/// manifest that could not be updated is reported after the output.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     p: &Prepared,
@@ -304,7 +392,62 @@ pub fn run(
     confirm: Confirm<'_>,
     out: &mut dyn Write,
 ) -> Result<Status, String> {
+    let mut report = Report::default();
+    let status = if p.options.json {
+        let mut text = io::sink();
+        run_steps(
+            p,
+            backend,
+            head,
+            download,
+            backups,
+            (now, date),
+            confirm,
+            &mut text,
+            &mut report,
+        )?
+    } else {
+        run_steps(
+            p,
+            backend,
+            head,
+            download,
+            backups,
+            (now, date),
+            confirm,
+            out,
+            &mut report,
+        )?
+    };
+    if p.options.json {
+        let mut text =
+            serde_json::to_string_pretty(&report.to_json(p)).map_err(|e| e.to_string())?;
+        text.push('\n');
+        out.write_all(text.as_bytes()).map_err(io_err)?;
+    }
+    out.flush().map_err(io_err)?;
+    match report.deferred_error {
+        Some(e) => Err(e),
+        None => Ok(status),
+    }
+}
+
+/// The steps of [`run`]; the text goes to `out` (a sink with `--json`), the
+/// facts to `report`.
+#[allow(clippy::too_many_arguments)]
+fn run_steps(
+    p: &Prepared,
+    backend: &mut dyn CloudBackend,
+    head: &dyn Fetch,
+    download: &dyn Download,
+    backups: &BackupStore,
+    (now, date): (SystemTime, &str),
+    confirm: Confirm<'_>,
+    out: &mut dyn Write,
+    report: &mut Report,
+) -> Result<Status, String> {
     let config = &p.options.fetch;
+    let json = p.options.json;
 
     // 1. Select.
     let index = CloudIndex::load(&*backend).map_err(|e| e.to_string())?;
@@ -351,8 +494,22 @@ pub fn run(
     let quota = cloud::read_quota(&*backend);
     write_plan(p, total, own_urls.len(), skipped, &rows, quota, out).map_err(io_err)?;
     out.flush().map_err(io_err)?;
+    let target = format!("{}/files", p.cloud_folder);
+    report.total = total;
+    report.own = own_urls.len();
+    report.not_selected = skipped;
+    report.urls = rows.iter().map(|r| row_json(&target, r)).collect();
+    for row in &rows {
+        match &row.state {
+            State::New(Size::Known(n)) => report.download_size += n,
+            State::New(Size::Unknown(_)) => report.unknown_sizes += 1,
+            State::Present(_) => {}
+        }
+    }
+    report.quota = quota;
     if rows.is_empty() {
         writeln!(out, "Nothing to rehost; nothing was changed.").map_err(io_err)?;
+        report.done = true;
         return Ok(Status::Clean);
     }
 
@@ -372,7 +529,7 @@ pub fn run(
     }
 
     // 3. Download.
-    let report = fetch_assets_with_plan(plan, download, None, &p.store, config);
+    let fetched = fetch_assets_with_plan(plan, download, None, &p.store, config);
     let mut stored: BTreeMap<String, Stored> = BTreeMap::new();
     for row in &rows {
         if let State::Present(entry) = &row.state {
@@ -384,7 +541,7 @@ pub fn run(
             );
         }
     }
-    for f in &report.downloaded {
+    for f in &fetched.downloaded {
         stored.insert(
             f.url.clone(),
             Stored {
@@ -392,21 +549,28 @@ pub fn run(
             },
         );
     }
-    let mut problems = !report.failed.is_empty();
-    for f in &report.failed {
+    let mut problems = !fetched.failed.is_empty();
+    for f in &fetched.failed {
         writeln!(out, "failed: {}: {}", f.asset.url, f.reason).map_err(io_err)?;
     }
-    if let Some(e) = &report.index_error {
+    if let Some(e) = &fetched.index_error {
         problems = true;
         writeln!(out, "error: cannot write the download index: {e}").map_err(io_err)?;
     }
     writeln!(
         out,
         "Downloaded {}, failed {}.",
-        report.downloaded.len(),
-        report.failed.len()
+        fetched.downloaded.len(),
+        fetched.failed.len()
     )
     .map_err(io_err)?;
+    report.downloaded = fetched.downloaded.iter().map(|f| f.url.clone()).collect();
+    report.failed = fetched
+        .failed
+        .iter()
+        .map(|f| json!({"url": f.asset.url, "reason": f.reason}))
+        .collect();
+    report.index_error.clone_from(&fetched.index_error);
     if stored.is_empty() {
         writeln!(out, "Nothing could be downloaded; nothing was uploaded.").map_err(io_err)?;
         return Ok(Status::Problems);
@@ -431,6 +595,9 @@ pub fn run(
     }
     let local: Vec<LocalFile> = local.into_values().collect();
     let local_dir = p.local_dir.clone();
+    // With --json the push reports in JSON too, which is taken apart below.
+    let mut push_json = Vec::new();
+    let push_out: &mut dyn Write = if json { &mut push_json } else { out };
     cloud::sync_push(
         backend,
         backups,
@@ -444,14 +611,29 @@ pub fn run(
         RunMode {
             dry_run: false,
             yes: true,
-            json: false,
+            json,
         },
         now,
         date,
         confirm,
-        out,
+        push_out,
     )
     .map_err(|e| e.to_string())?;
+    if json {
+        let mut pushed: Value = serde_json::from_slice(&push_json).map_err(|e| e.to_string())?;
+        // Paths in the push are relative to the cloud folder.
+        report.uploaded = pushed["uploaded"]
+            .as_array()
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|path| json!(format!("{}/{path}", p.cloud_folder)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        report.backup = pushed["backup"].take();
+    }
 
     // The shared URL of every uploaded file.
     let index = CloudIndex::load(&*backend).map_err(|e| e.to_string())?;
@@ -489,7 +671,10 @@ pub fn run(
     })
     .err();
     match &manifest_error {
-        None => writeln!(out, "Updated manifest {}.", p.manifest_file.display()),
+        None => {
+            report.manifest = Some(slashes(&p.manifest_file));
+            writeln!(out, "Updated manifest {}.", p.manifest_file.display())
+        }
         Some(_) => Ok(()),
     }
     .map_err(io_err)?;
@@ -506,7 +691,7 @@ pub fn run(
         })
         .collect();
     let rules = UrlRules::new(rules).map_err(|e| format!("{e}; the save was not changed"))?;
-    let (new_save, report) = p.save.rewrite_urls(
+    let (new_save, rewrite) = p.save.rewrite_urls(
         &rules,
         RewriteOptions {
             normalize_steam_hosts: false,
@@ -514,18 +699,27 @@ pub fn run(
         },
     );
     let new_bytes = new_save.to_vec();
-    let replaced = report.values_changed() + report.scripts_changed();
-    if report.scripts_skipped() > 0 {
+    let replaced = rewrite.values_changed() + rewrite.scripts_changed();
+    report.rewritten = rules
+        .rules()
+        .iter()
+        .map(|r| json!({"old": r.old, "new": r.new}))
+        .collect();
+    report.replaced = replaced;
+    report.scripts_skipped = rewrite.scripts_skipped();
+    if rewrite.scripts_skipped() > 0 {
         writeln!(
             out,
             "{} URLs in scripts were left alone; use --in-scripts to replace them",
-            report.scripts_skipped()
+            rewrite.scripts_skipped()
         )
         .map_err(io_err)?;
     }
+    report.done = true;
     match &p.destination {
         Some(dest) if new_bytes != p.data => {
             write_atomic(dest, &new_bytes)?;
+            report.written = true;
             writeln!(
                 out,
                 "Replaced {replaced} URLs, wrote {}",
@@ -543,7 +737,8 @@ pub fn run(
         }
     }
     if let Some(e) = manifest_error {
-        return Err(e.to_string());
+        report.deferred_error = Some(e.to_string());
+        return Ok(Status::Problems);
     }
     if problems {
         writeln!(

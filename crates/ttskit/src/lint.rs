@@ -199,8 +199,28 @@ pub fn lint(options: &Options<'_>, out: &mut dyn Write) -> Result<Status, String
     })
 }
 
-/// Prints the rule table: id, default severity, summary.
-pub fn list_rules(out: &mut dyn Write) -> Result<(), String> {
+/// Prints the rule table: id, default severity, summary; with `json` as one
+/// JSON object.
+pub fn list_rules(json: bool, out: &mut dyn Write) -> Result<(), String> {
+    if json {
+        let rules: Vec<Value> = RULES
+            .iter()
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "default_severity": r.default.as_str(),
+                    "summary": r.summary,
+                })
+            })
+            .collect();
+        return writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&json!({ "rules": rules }))
+                .expect("JSON value serializes")
+        )
+        .map_err(|e| e.to_string());
+    }
     let width = RULES.iter().map(|r| r.id.len()).max().unwrap_or(0);
     for rule in RULES {
         writeln!(
