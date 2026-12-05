@@ -859,6 +859,9 @@ struct SaveRehostCli {
     /// Directory for the index backups [default: <local app data>/ttskit/cloud-backups]
     #[arg(long, env = "TTSKIT_BACKUP_DIR", value_name = "DIR")]
     backup_dir: Option<PathBuf>,
+    /// Print the plan and the result as one JSON object (the question still goes to stderr)
+    #[arg(long)]
+    json: bool,
 }
 #[derive(clap::Args)]
 struct SaveFetchAssetsCli {
@@ -1049,6 +1052,9 @@ struct CloudRestoreCli {
     /// Directory holding the backups [default: <local app data>/ttskit/cloud-backups]
     #[arg(long, env = "TTSKIT_BACKUP_DIR", value_name = "DIR")]
     backup_dir: Option<PathBuf>,
+    /// Print machine-readable JSON instead of text
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -1312,12 +1318,21 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 None
             };
             let mut out = std::io::stdout().lock();
+            let mut err = std::io::stderr().lock();
             let safety = save::Safety {
                 force,
                 clean,
                 dry_run,
             };
-            save::unpack(&save, &output, safety, json, map.as_ref(), &mut out)?;
+            save::unpack(
+                &save,
+                &output,
+                safety,
+                json,
+                map.as_ref(),
+                &mut out,
+                &mut err,
+            )?;
             out.flush().map_err(|e| e.to_string().into())
         }
         Command::Save {
@@ -1375,13 +1390,14 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                     backup,
                     yes,
                     backup_dir,
+                    json,
                 }),
         } => {
             let dir = cloud::backup_dir(backup_dir).map_err(|e| e.to_string())?;
             let store = BackupStore::new(dir);
             let mut out = std::io::stdout().lock();
             match backup {
-                None => cloud::list_backups(&store, &mut out).map_err(|e| e.to_string())?,
+                None => cloud::list_backups(&store, json, &mut out).map_err(|e| e.to_string())?,
                 Some(name) => {
                     // Validate the name before connecting to Steam.
                     let backup = store.get(&name).map_err(|e| e.to_string())?;
@@ -1391,6 +1407,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                         &store,
                         &backup,
                         yes,
+                        json,
                         SystemTime::now(),
                         &mut out,
                     )
@@ -1445,6 +1462,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 manifest,
             };
             let mut out = std::io::stdout().lock();
+            let mut err = std::io::stderr().lock();
             cloud::upload_file(
                 backend.as_mut(),
                 &store,
@@ -1453,6 +1471,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 &cloud::format_date(&jiff::Zoned::now()),
                 &mut ask_on_terminal,
                 &mut out,
+                &mut err,
             )
             .map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string().into())
@@ -1475,6 +1494,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
             };
             let mut backend = connect()?;
             let mut out = std::io::stdout().lock();
+            let mut err = std::io::stderr().lock();
             cloud::delete_files(
                 backend.as_mut(),
                 &store,
@@ -1483,6 +1503,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                 json,
                 SystemTime::now(),
                 &mut out,
+                &mut err,
             )
             .map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string().into())
@@ -2206,7 +2227,7 @@ fn run_diff(args: SaveDiffCli) -> Result<ExitCode, CliError> {
 fn run_lint(args: SaveLintCli) -> Result<ExitCode, CliError> {
     let mut out = std::io::stdout().lock();
     if args.list_rules {
-        lint::list_rules(&mut out)?;
+        lint::list_rules(args.json, &mut out)?;
         out.flush().map_err(|e| e.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -2263,6 +2284,7 @@ fn run_rehost(args: SaveRehostCli) -> Result<ExitCode, CliError> {
         in_scripts: args.in_scripts,
         yes: args.yes,
         dry_run: args.dry_run,
+        json: args.json,
         fetch: ttskit_core::FetchConfig {
             concurrency: args.concurrency as usize,
             per_host: args.per_host as usize,

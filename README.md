@@ -177,6 +177,7 @@ ttskit save lint save.json --level info        # also show info findings
 ttskit save lint save.json --json              # machine-readable
 ttskit save lint save.json --allow insecure-url --deny missing-guid
 ttskit save lint --list-rules                  # every rule with its default severity
+ttskit save lint --list-rules --json           # {rules: [{id, default_severity, summary}]}
 ```
 
 - Findings are grouped by the object they belong to (`Nickname (GUID)`; findings outside any object under `(save)`), each line giving severity, rule, JSON path and a message. A summary line counts the findings and says how many were hidden because they are below `--level`.
@@ -420,7 +421,15 @@ modified unless you asked for `--in-place`.
   rest is still moved. Exit status 0 when everything selected was moved or there
   was nothing to do, 3 when a download failed, 1 on errors (including a failed
   upload; the previous index is then in the backup the message names).
-- There is no `--json` output.
+- `--json` prints one JSON object at the end instead of the text: `save`, `out`
+  (the planned output file), `cloud_folder`, `local_dir`, `dry_run`, the counts
+  `total`, `own` and `not_selected`, `urls` (`url`, `count`, `downloaded`, `size`
+  or `null`, `size_unknown` with the reason, `target` once the name is known),
+  `download_size`, `unknown_sizes`, `quota`, `done`, `downloaded` (URLs),
+  `failed` (`url`, `reason`), `index_error`, `uploaded` (cloud paths), `backup`,
+  `manifest`, `rewritten` (`old`, `new`), `replaced`, `scripts_skipped` and
+  `written`. The question still goes to stderr; without a terminal it needs
+  `--yes` or `--dry-run`. On an error nothing is printed to stdout.
 
 Manual check (needs the real Steam Cloud, not part of the test suite): in a
 throwaway project with a small save that uses two or three imgur images, run
@@ -529,7 +538,8 @@ https://steamusercontent-a.akamaihd.net/ugc/<handle>/<SHA1>/
   folder, so the same name and content in a second folder would be the same
   cloud file; ttskit refuses that and suggests `--name`.
 - A file with the same name but different content in the target folder is
-  uploaded as a second file, as the game does, with a warning. A changed
+  uploaded as a second file, as the game does, with a warning on stderr (in
+  the `warnings` of `--json`). A changed
   file always gets a new URL.
 - If an upload stops after the file was written (for example sharing
   failed), running the same command again finishes it without writing the
@@ -589,6 +599,7 @@ Dry run: nothing was changed. Run again with --yes to delete.
 - Deleted files are gone for good, and their download URLs stop working.
 - `--json` prints one JSON object with the planned files and folders, and
   after `--yes` the deleted cloud files and the backup name.
+- The warning about download URLs goes to stderr, also with `--json`.
 
 ### Status
 
@@ -857,6 +868,7 @@ picks another directory. ttskit never deletes backups.
 ttskit cloud restore                         # list backups, newest first
 ttskit cloud restore 20261111T184948Z        # show what a restore would change
 ttskit cloud restore 20261111T184948Z --yes  # restore it
+ttskit cloud restore --json                  # the list as one JSON object
 ```
 
 Without `--yes`, `cloud restore` only prints the plan: per index file
@@ -864,6 +876,11 @@ Without `--yes`, `cloud restore` only prints the plan: per index file
 `unchanged`. With `--yes` it first backs up the current index, so a restore
 can itself be undone. A backup whose files are not a valid index is refused.
 Listing backups does not need Steam.
+
+`--json` prints one JSON object: the list as `dir` and `backups` (`name`,
+`files` with `name` and `size`, `null` for an absent file); a restore as
+`backup`, `steps` (`file`, `action`, `size`), `dry_run`, `done` and
+`pre_restore_backup` (the backup of the index taken before restoring).
 
 Close the game before restoring: whether the game notices index changes
 made while it runs, or overwrites them, has not been checked yet.

@@ -300,12 +300,18 @@ fn save_unpack_writes_the_tree_and_prints_a_summary() {
     let first = text.lines().next().unwrap();
     assert!(first.starts_with("Unpacked 23 objects into "), "{text}");
     assert!(first.contains(&out.display().to_string()), "{text}");
+    // Warnings go to stderr, so stdout holds only the result.
+    assert!(!text.contains("warning"), "{text}");
+    let warnings = stderr(&output);
     assert_eq!(
-        text.lines().filter(|l| l.starts_with("warning: ")).count(),
+        warnings
+            .lines()
+            .filter(|l| l.starts_with("warning: "))
+            .count(),
         2,
-        "{text}"
+        "{warnings}"
     );
-    assert!(text.contains("objects/Mixed script.mix001/script.lua"));
+    assert!(warnings.contains("objects/Mixed script.mix001/script.lua"));
     assert!(out.join("save.json").is_file());
     assert!(out.join(".ttskit").join("unpack.json").is_file());
     assert!(
@@ -982,4 +988,229 @@ fn completions_prints_a_script_for_every_shell() {
 fn completions_rejects_an_unknown_shell() {
     let output = ttskit(&["completions", "nushell"]);
     assert_ne!(output.status.code(), Some(0));
+}
+
+// ---- --json contract: one JSON document on stdout, exit codes ----
+
+/// Runs ttskit in `dir`, so no ttskit.toml of the working tree is picked up.
+fn ttskit_at(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ttskit"))
+        .current_dir(dir)
+        .args(args)
+        .env_remove("TTSKIT_BACKUP_DIR")
+        .output()
+        .unwrap()
+}
+
+/// The whole of stdout parsed as exactly one JSON value.
+fn one_json(output: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not one JSON value ({e}):\n{}\nstderr:\n{}",
+            stdout(output),
+            stderr(output)
+        )
+    })
+}
+
+const LINT_FINDINGS: &str = r#"{ "ObjectStates": [
+  { "GUID": "bbbbbb", "Nickname": "Card" },
+  { "GUID": "bbbbbb", "Nickname": "Card copy" }
+] }"#;
+const SAVE_A: &str = r#"{ "ObjectStates": [ { "GUID": "aaaaaa", "Nickname": "A" } ] }"#;
+const SAVE_B: &str = r#"{ "ObjectStates": [ { "GUID": "aaaaaa", "Nickname": "B" } ] }"#;
+
+#[test]
+fn json_success_is_one_document_and_exit_0() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("a.json"), SAVE_A).unwrap();
+
+    // The fixture has mixed line endings: no warning text reaches stdout.
+    let save = fixture("layout_edge_cases.json");
+    let out = dir.join("tree");
+    let unpack = ttskit_at(
+        dir,
+        &unpack_args(save.to_str().unwrap(), out.to_str().unwrap(), &["--json"]),
+    );
+    assert_eq!(unpack.status.code(), Some(0), "{}", stderr(&unpack));
+    assert_eq!(one_json(&unpack)["mixed_eol"].as_array().unwrap().len(), 2);
+    assert_eq!(stderr(&unpack), "");
+
+    let diff = ttskit_at(dir, &["save", "diff", "a.json", "a.json", "--json"]);
+    assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+    one_json(&diff);
+
+    let rules = ttskit_at(dir, &["save", "lint", "--list-rules", "--json"]);
+    assert_eq!(rules.status.code(), Some(0), "{}", stderr(&rules));
+    let value = one_json(&rules);
+    let rules = value["rules"].as_array().unwrap();
+    assert!(rules.iter().any(|r| r["id"] == "duplicate-guid"));
+    assert!(rules.iter().all(|r| r["default_severity"].is_string()));
+
+    let scan = ttskit_at(dir, &["cloud", "scan", "a.json", "--json"]);
+    assert_eq!(scan.status.code(), Some(0), "{}", stderr(&scan));
+    one_json(&scan);
+}
+
+#[test]
+fn json_findings_exit_3_with_one_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("lint.json"), LINT_FINDINGS).unwrap();
+    std::fs::write(dir.join("a.json"), SAVE_A).unwrap();
+    std::fs::write(dir.join("b.json"), SAVE_B).unwrap();
+
+    let lint = ttskit_at(dir, &["save", "lint", "lint.json", "--json"]);
+    assert_eq!(lint.status.code(), Some(3), "{}", stderr(&lint));
+    assert!(!one_json(&lint)["findings"].as_array().unwrap().is_empty());
+
+    let diff = ttskit_at(dir, &["save", "diff", "a.json", "b.json", "--json"]);
+    assert_eq!(diff.status.code(), Some(3), "{}", stderr(&diff));
+    one_json(&diff);
+}
+
+#[test]
+fn json_failure_exits_1_with_an_error_on_stderr_and_nothing_on_stdout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let out = dir.join("tree");
+    let out = out.to_str().unwrap();
+    let commands: [&[&str]; 6] = [
+        &["save", "unpack", "missing.json", "-o", out, "--json"],
+        &["save", "lint", "missing.json", "--json"],
+        &["save", "diff", "missing.json", "missing.json", "--json"],
+        &["save", "pack", "missing", "-o", "x.json", "--json"],
+        &["cloud", "scan", "missing.json", "--json"],
+        &[
+            "save",
+            "rewrite-urls",
+            "missing.json",
+            "--normalize-steam-hosts",
+            "--dry-run",
+            "--json",
+        ],
+    ];
+    for args in commands {
+        let output = ttskit_at(dir, args);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).starts_with("error: "),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), "", "{args:?}");
+    }
+}
+
+#[test]
+fn json_usage_error_exits_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = ttskit_at(tmp.path(), &["save", "lint", "x.json", "--json", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(stderr(&output).contains("--bogus"), "{}", stderr(&output));
+}
+
+#[test]
+fn json_dry_run_that_would_change_something_exits_0() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tree, out) = unpacked_tree(tmp.path());
+    let pack = ttskit_at(
+        tmp.path(),
+        &["save", "pack", &tree, "-o", &out, "--dry-run", "--json"],
+    );
+    assert_eq!(pack.status.code(), Some(0), "{}", stderr(&pack));
+    let value = one_json(&pack);
+    assert_eq!(value["dry_run"], true);
+    assert_eq!(value["action"], "create");
+    assert!(!std::path::Path::new(&out).exists());
+
+    let save = tmp.path().join("legacy.json");
+    std::fs::write(
+        &save,
+        r#"{ "ObjectStates": [ { "GUID": "aaaaaa", "CustomImage": { "ImageURL": "http://cloud-3.steamusercontent.com/ugc/1/AB/" } } ] }"#,
+    )
+    .unwrap();
+    let rewrite = ttskit_at(
+        tmp.path(),
+        &[
+            "save",
+            "rewrite-urls",
+            save.to_str().unwrap(),
+            "--normalize-steam-hosts",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(rewrite.status.code(), Some(0), "{}", stderr(&rewrite));
+    let value = one_json(&rewrite);
+    assert_eq!(value["dry_run"], true);
+    assert_eq!(value["values_changed"], 1);
+}
+
+#[test]
+fn cloud_restore_json_lists_backups_without_steam() {
+    let dir = backup_dir_with_one_backup();
+    let path = dir.path().to_str().unwrap();
+    let output = ttskit_in(&["cloud", "restore", "--backup-dir", path, "--json"], None);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let value = one_json(&output);
+    assert_eq!(value["dir"], path);
+    assert_eq!(
+        value["backups"],
+        serde_json::json!([{
+            "name": "20260101T000000Z",
+            "files": [
+                {"name": "CloudInfo.bson", "size": 3},
+                {"name": "CloudFolder.bson", "size": null},
+            ],
+        }])
+    );
+
+    let empty = tempfile::tempdir().unwrap();
+    let output = ttskit_in(
+        &[
+            "cloud",
+            "restore",
+            "--backup-dir",
+            empty.path().to_str().unwrap(),
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(one_json(&output)["backups"], serde_json::json!([]));
+}
+
+#[cfg(not(feature = "steam"))]
+#[test]
+fn cloud_restore_json_failure_leaves_stdout_empty() {
+    let dir = backup_dir_with_one_backup();
+    let path = dir.path().to_str().unwrap();
+    let output = ttskit_in(
+        &[
+            "cloud",
+            "restore",
+            "20260101T000000Z",
+            "--backup-dir",
+            path,
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).starts_with("error: "));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn save_rehost_help_mentions_json() {
+    let text = stdout(&ttskit(&["save", "rehost", "--help"]));
+    assert!(text.contains("--json"), "{text}");
 }

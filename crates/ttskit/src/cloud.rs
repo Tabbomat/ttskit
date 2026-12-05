@@ -31,7 +31,7 @@ pub(crate) fn quota_line(quota: Quota) -> String {
 }
 
 /// The quota for `--json` output: bytes, or `null` if unknown.
-fn quota_json(quota: Option<Quota>) -> serde_json::Value {
+pub(crate) fn quota_json(quota: Option<Quota>) -> serde_json::Value {
     match quota {
         Some(q) => json!({"total": q.total, "used": q.used(), "available": q.available}),
         None => serde_json::Value::Null,
@@ -243,9 +243,34 @@ pub fn backup_dir(explicit: Option<PathBuf>) -> Result<PathBuf, CommandError> {
     }
 }
 
-/// Lists the backups in `store`, newest first.
-pub fn list_backups(store: &BackupStore, out: &mut dyn io::Write) -> Result<(), CommandError> {
+/// Lists the backups in `store`, newest first; with `json` as one JSON
+/// object.
+pub fn list_backups(
+    store: &BackupStore,
+    json: bool,
+    out: &mut dyn io::Write,
+) -> Result<(), CommandError> {
     let backups = store.list()?;
+    if json {
+        let list: Vec<serde_json::Value> = backups
+            .iter()
+            .map(|b| {
+                let files: Vec<serde_json::Value> = b
+                    .files
+                    .iter()
+                    .map(|f| json!({"name": f.name, "size": f.size}))
+                    .collect();
+                json!({"name": b.name, "files": files})
+            })
+            .collect();
+        return write_pretty_json(
+            &json!({
+                "dir": store.root().display().to_string(),
+                "backups": list,
+            }),
+            out,
+        );
+    }
     let dir = store.root().display();
     let mut buf: Vec<u8> = Vec::new();
     if backups.is_empty() {
@@ -271,47 +296,80 @@ pub fn list_backups(store: &BackupStore, out: &mut dyn io::Write) -> Result<(), 
 
 /// Plans restoring `backup` and prints the plan. With `yes` the restore is
 /// carried out too (after backing up the current index); without it nothing
-/// is changed.
+/// is changed. With `json` only one JSON object is printed, at the end.
 pub fn restore_backup(
     backend: &mut dyn CloudBackend,
     store: &BackupStore,
     backup: &Backup,
     yes: bool,
+    json: bool,
     now: SystemTime,
     out: &mut dyn io::Write,
 ) -> Result<(), CommandError> {
     let plan = plan_restore(backend, backup)?;
-    let mut buf: Vec<u8> = Vec::new();
-    writeln!(buf, "Restore backup {}:", backup.name)?;
-    for step in &plan.steps {
-        let (action, detail) = match step.action {
-            RestoreAction::Write { size } => ("write", format!(" ({size} bytes)")),
-            RestoreAction::Delete => ("delete", String::new()),
-            RestoreAction::Unchanged => ("unchanged", String::new()),
-        };
-        writeln!(buf, "  {action:<9}  {}{detail}", step.file)?;
-    }
-    if plan.is_noop() {
-        writeln!(
-            buf,
-            "Nothing to do: the cloud index already matches this backup."
-        )?;
-    } else if !yes {
-        writeln!(
-            buf,
-            "Dry run: nothing was changed. Run again with --yes to restore."
-        )?;
-    }
-    out.write_all(&buf)?;
-    if plan.is_noop() || !yes {
-        return Ok(());
+    let noop = plan.is_noop();
+    if !json {
+        let mut buf: Vec<u8> = Vec::new();
+        writeln!(buf, "Restore backup {}:", backup.name)?;
+        for step in &plan.steps {
+            let (action, detail) = match step.action {
+                RestoreAction::Write { size } => ("write", format!(" ({size} bytes)")),
+                RestoreAction::Delete => ("delete", String::new()),
+                RestoreAction::Unchanged => ("unchanged", String::new()),
+            };
+            writeln!(buf, "  {action:<9}  {}{detail}", step.file)?;
+        }
+        if noop {
+            writeln!(
+                buf,
+                "Nothing to do: the cloud index already matches this backup."
+            )?;
+        } else if !yes {
+            writeln!(
+                buf,
+                "Dry run: nothing was changed. Run again with --yes to restore."
+            )?;
+        }
+        out.write_all(&buf)?;
     }
 
-    let outcome = restore(backend, store, &plan, now)?;
-    if let Some(pre) = &outcome.pre_restore_backup {
-        writeln!(out, "Backed up the current cloud index to {}.", pre.name)?;
+    let mut pre_restore_backup = None;
+    if !noop && yes {
+        let outcome = restore(backend, store, &plan, now)?;
+        pre_restore_backup = outcome.pre_restore_backup.map(|b| b.name);
+        if !json {
+            if let Some(pre) = &pre_restore_backup {
+                writeln!(out, "Backed up the current cloud index to {pre}.")?;
+            }
+            writeln!(out, "Restored backup {}.", backup.name)?;
+        }
     }
-    writeln!(out, "Restored backup {}.", backup.name)?;
+
+    if json {
+        let steps: Vec<serde_json::Value> = plan
+            .steps
+            .iter()
+            .map(|step| {
+                let (action, size) = match step.action {
+                    RestoreAction::Write { size } => ("write", Some(size)),
+                    RestoreAction::Delete => ("delete", None),
+                    RestoreAction::Unchanged => ("unchanged", None),
+                };
+                json!({"file": step.file, "action": action, "size": size})
+            })
+            .collect();
+        write_pretty_json(
+            &json!({
+                "backup": backup.name,
+                "steps": steps,
+                "dry_run": !yes,
+                "done": noop || yes,
+                "pre_restore_backup": pre_restore_backup,
+            }),
+            out,
+        )?;
+    }
+    out.flush()?;
     Ok(())
 }
 
@@ -486,19 +544,18 @@ fn write_upload_plan(plan: &UploadPlan, out: &mut Vec<u8>) -> io::Result<()> {
             display_path(&plan.folder, &plan.name)
         )?;
     }
-    for warning in &plan.warnings {
-        writeln!(out, "warning: {warning}")?;
-    }
     Ok(())
 }
 
 /// Uploads `req.data` to the cloud, shares it and records it in the index.
 ///
-/// The plan is printed (and flushed) before anything is asked or changed. With
-/// `--json` only one JSON object is printed, at the end. The URL is the last
-/// line of the text output. A completed upload (also "already uploaded") is
+/// The plan is printed (and flushed) before anything is asked or changed; its
+/// warnings go to `err`. With `--json` only one JSON object is printed, at the
+/// end, and the warnings are in it. The URL is the last line of the text
+/// output. A completed upload (also "already uploaded") is
 /// recorded in `req.manifest`; if that fails, the output is printed first and
 /// the error returned afterwards.
+#[allow(clippy::too_many_arguments)]
 pub fn upload_file(
     backend: &mut dyn CloudBackend,
     store: &BackupStore,
@@ -507,6 +564,7 @@ pub fn upload_file(
     date: &str,
     confirm: Confirm<'_>,
     out: &mut dyn io::Write,
+    err: &mut dyn io::Write,
 ) -> Result<(), CommandError> {
     let mode = req.mode;
     let plan = plan_upload(backend, req.name, req.data, req.folder)?;
@@ -522,6 +580,12 @@ pub fn upload_file(
         }
         out.write_all(&buf)?;
         out.flush()?;
+        if !noop {
+            for warning in &plan.warnings {
+                writeln!(err, "warning: {warning}")?;
+            }
+            err.flush()?;
+        }
     }
 
     let mut done = false;
@@ -1138,27 +1202,34 @@ fn write_delete_plan(plan: &DeletePlan, out: &mut Vec<u8>) -> io::Result<()> {
     for folder in &plan.folders {
         writeln!(out, "  {:<13}  {folder}", "remove folder")?;
     }
+    Ok(())
+}
+
+/// Warns that deleting files with a download URL breaks the saves using them.
+fn write_delete_warning(plan: &DeletePlan, err: &mut dyn io::Write) -> io::Result<()> {
     let with_url = plan.files.iter().filter(|f| f.url.is_some()).count();
     match with_url {
         0 => {}
         1 => writeln!(
-            out,
+            err,
             "warning: 1 file has a download URL; saves that use it will no longer load it"
         )?,
         n => writeln!(
-            out,
+            err,
             "warning: {n} files have a download URL; saves that use it will no longer load them"
         )?,
     }
-    Ok(())
+    err.flush()
 }
 
 /// Deletes a file or a folder with everything below it, and removes it from
 /// the index.
 ///
-/// The plan is printed (and flushed) first. Without `yes` that is all: nothing
-/// is changed and no backup is taken. With `--json` only one JSON object is
-/// printed, at the end.
+/// The plan is printed (and flushed) first; the warning about files with a
+/// download URL goes to `err`, also with `--json`. Without `yes` that is all:
+/// nothing is changed and no backup is taken. With `--json` only one JSON
+/// object is printed, at the end.
+#[allow(clippy::too_many_arguments)]
 pub fn delete_files(
     backend: &mut dyn CloudBackend,
     store: &BackupStore,
@@ -1167,6 +1238,7 @@ pub fn delete_files(
     json: bool,
     now: SystemTime,
     out: &mut dyn io::Write,
+    err: &mut dyn io::Write,
 ) -> Result<(), CommandError> {
     let plan = plan_delete(backend, target)?;
     if !json {
@@ -1175,6 +1247,7 @@ pub fn delete_files(
         out.write_all(&buf)?;
         out.flush()?;
     }
+    write_delete_warning(&plan, err)?;
 
     let mut deleted = Vec::new();
     let mut backup = None;
@@ -2455,11 +2528,21 @@ cloud: 0 B used, 1.9 MiB free
             name: &str,
             yes: bool,
         ) -> (Result<(), CommandError>, String) {
+            restore_run_as(cloud, store, name, yes, false)
+        }
+
+        fn restore_run_as(
+            cloud: &mut MemoryCloud,
+            store: &BackupStore,
+            name: &str,
+            yes: bool,
+            json: bool,
+        ) -> (Result<(), CommandError>, String) {
             let mut out = Vec::new();
             let result = store
                 .get(name)
                 .map_err(CommandError::from)
-                .and_then(|b| restore_backup(cloud, store, &b, yes, time(100), &mut out));
+                .and_then(|b| restore_backup(cloud, store, &b, yes, json, time(100), &mut out));
             (result, String::from_utf8(out).unwrap())
         }
 
@@ -2476,7 +2559,7 @@ cloud: 0 B used, 1.9 MiB free
 
         fn list_text(store: &BackupStore) -> String {
             let mut out = Vec::new();
-            list_backups(store, &mut out).unwrap();
+            list_backups(store, false, &mut out).unwrap();
             String::from_utf8(out).unwrap()
         }
 
@@ -2594,6 +2677,70 @@ cloud: 0 B used, 1.9 MiB free
         }
 
         #[test]
+        fn json_lists_the_backups() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = BackupStore::new(dir.path());
+            let mut out = Vec::new();
+            list_backups(&store, true, &mut out).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(
+                value,
+                json!({"dir": dir.path().display().to_string(), "backups": []})
+            );
+
+            let backup = dir.path().join("20261111T184948Z");
+            fs::create_dir(&backup).unwrap();
+            fs::write(backup.join(CLOUD_INFO_FILE), vec![0; 12]).unwrap();
+            let mut out = Vec::new();
+            list_backups(&store, true, &mut out).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(
+                value["backups"],
+                json!([{
+                    "name": "20261111T184948Z",
+                    "files": [
+                        {"name": CLOUD_INFO_FILE, "size": 12},
+                        {"name": CLOUD_FOLDER_FILE, "size": null},
+                    ],
+                }])
+            );
+        }
+
+        #[test]
+        fn json_for_a_dry_run_and_a_restore() {
+            let (_dir, store, mut cloud, name) = setup();
+            let size = store.get(&name).unwrap().files[0].size.unwrap();
+            cloud.clear_calls();
+            let (result, text) = restore_run_as(&mut cloud, &store, &name, false, true);
+            result.unwrap();
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                value,
+                json!({
+                    "backup": name,
+                    "steps": [
+                        {"file": CLOUD_INFO_FILE, "action": "write", "size": size},
+                        {"file": CLOUD_FOLDER_FILE, "action": "delete", "size": null},
+                    ],
+                    "dry_run": true,
+                    "done": false,
+                    "pre_restore_backup": null,
+                })
+            );
+            assert!(cloud.mutating_calls().is_empty());
+
+            let (result, text) = restore_run_as(&mut cloud, &store, &name, true, true);
+            result.unwrap();
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["dry_run"], false);
+            assert_eq!(value["done"], true);
+            let all = names(&store);
+            assert_eq!(all.len(), 2);
+            assert_eq!(value["pre_restore_backup"], json!(all[0]));
+            assert_ne!(all[0], name);
+        }
+
+        #[test]
         fn invalid_backup_content_is_an_error_without_writes() {
             let dir = tempfile::tempdir().unwrap();
             let store = BackupStore::new(dir.path());
@@ -2684,6 +2831,7 @@ cloud: 0 B used, 1.9 MiB free
         struct Run {
             result: Result<(), CommandError>,
             text: String,
+            err: String,
             prompts: Vec<String>,
         }
 
@@ -2711,6 +2859,7 @@ cloud: 0 B used, 1.9 MiB free
                 Ok(answer)
             };
             let mut out = Vec::new();
+            let mut err = Vec::new();
             let req = UploadRequest {
                 name,
                 data,
@@ -2718,10 +2867,20 @@ cloud: 0 B used, 1.9 MiB free
                 mode,
                 manifest,
             };
-            let result = upload_file(cloud, store, &req, UNIX_EPOCH, DATE, &mut confirm, &mut out);
+            let result = upload_file(
+                cloud,
+                store,
+                &req,
+                UNIX_EPOCH,
+                DATE,
+                &mut confirm,
+                &mut out,
+                &mut err,
+            );
             Run {
                 result,
                 text: String::from_utf8(out).unwrap(),
+                err: String::from_utf8(err).unwrap(),
                 prompts,
             }
         }
@@ -2829,6 +2988,7 @@ cloud: 0 B used, 1.9 MiB free
                 DATE,
                 &mut confirm,
                 &mut out,
+                &mut Vec::new(),
             )
             .unwrap_err();
             assert!(matches!(err, CommandError::ConfirmationNeeded));
@@ -2927,10 +3087,14 @@ cloud: 0 B used, 1.9 MiB free
             let run = up(&mut cloud, &store, ("a.png", b"two", "F"), DRY, false);
             run.result.unwrap();
             let key = key_of(b"one", "a.png");
-            assert!(run.text.contains(&format!(
-                "warning: the folder already has a file with the same name but different \
-                 content ({key})\n"
-            )));
+            assert_eq!(
+                run.err,
+                format!(
+                    "warning: the folder already has a file with the same name but different \
+                     content ({key})\n"
+                )
+            );
+            assert!(!run.text.contains("warning"), "{}", run.text);
             let run = up(
                 &mut cloud,
                 &store,
@@ -2940,6 +3104,7 @@ cloud: 0 B used, 1.9 MiB free
             );
             let value: serde_json::Value = serde_json::from_str(&run.text).unwrap();
             assert_eq!(value["warnings"].as_array().unwrap().len(), 1);
+            assert!(run.err.is_empty(), "{}", run.err);
         }
 
         #[test]
@@ -3311,6 +3476,7 @@ cloud: 0 B used, 1.9 MiB free
             Run {
                 result,
                 text: String::from_utf8(out).unwrap(),
+                err: String::new(),
                 prompts,
             }
         }
@@ -3540,9 +3706,28 @@ cloud: 0 B used, 1.9 MiB free
             yes: bool,
             json: bool,
         ) -> (Result<(), CommandError>, String) {
+            let (result, text, _) = run_both(cloud, store, target, yes, json);
+            (result, text)
+        }
+
+        /// Also returns what went to `err`.
+        fn run_both(
+            cloud: &mut MemoryCloud,
+            store: &BackupStore,
+            target: DeleteTarget<'_>,
+            yes: bool,
+            json: bool,
+        ) -> (Result<(), CommandError>, String, String) {
             let mut out = Vec::new();
-            let result = delete_files(cloud, store, target, yes, json, UNIX_EPOCH, &mut out);
-            (result, String::from_utf8(out).unwrap())
+            let mut err = Vec::new();
+            let result = delete_files(
+                cloud, store, target, yes, json, UNIX_EPOCH, &mut out, &mut err,
+            );
+            (
+                result,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(err).unwrap(),
+            )
         }
 
         fn file(name: &str) -> DeleteTarget<'_> {
@@ -3639,16 +3824,26 @@ cloud: 0 B used, 1.9 MiB free
             index.entries[1].url = Some("https://u/2".into());
             index.entries[2].url = Some("https://u/3".into());
             cloud = seed(MemoryCloud::new().with_file("EE_a.png", "x"), &index);
-            let (result, text) = run(&mut cloud, &store, folder("Decks"), false, false);
+            let (result, text, err) = run_both(&mut cloud, &store, folder("Decks"), false, false);
             result.unwrap();
-            assert!(text.contains(
+            assert_eq!(
+                err,
                 "warning: 2 files have a download URL; saves that use it will no longer load them\n"
-            ));
-            let (result, text) = run(&mut cloud, &store, file("EE_a.png"), false, false);
+            );
+            assert!(!text.contains("warning"), "{text}");
+            let (result, text, err) = run_both(&mut cloud, &store, file("EE_a.png"), false, false);
             result.unwrap();
-            assert!(text.contains(
+            assert_eq!(
+                err,
                 "warning: 1 file has a download URL; saves that use it will no longer load it\n"
-            ));
+            );
+            assert!(!text.contains("warning"), "{text}");
+            // With --json the warning still goes to `err`; stdout is only JSON.
+            let (result, text, err) = run_both(&mut cloud, &store, folder("Decks"), false, true);
+            result.unwrap();
+            assert!(err.starts_with("warning: 2 files"), "{err}");
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["dry_run"], true);
         }
 
         #[test]
