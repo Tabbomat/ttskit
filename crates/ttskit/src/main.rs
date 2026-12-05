@@ -2,7 +2,6 @@ mod assets;
 mod check_urls;
 mod cloud;
 mod diff;
-mod editor;
 mod fetch_assets;
 mod http;
 mod image;
@@ -11,13 +10,11 @@ mod mcp;
 mod rehost;
 mod rewrite_urls;
 mod save;
-mod watch;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use editor::CliError;
 use std::time::SystemTime;
 
 use clap::{CommandFactory, Parser, Subcommand};
@@ -50,27 +47,11 @@ enum Command {
         #[command(subcommand)]
         command: SaveCommand,
     },
-    /// Talk to a running Tabletop Simulator through its External Editor API (unofficial)
-    Editor {
-        #[command(subcommand)]
-        command: EditorCommand,
-    },
     /// Run a Model Context Protocol server on stdio that exposes the save, image and cloud tools to AI assistants (unofficial)
     ///
     /// Stdout is reserved for the protocol; diagnostics go to stderr. Exits
     /// when stdin closes.
     Mcp(McpCli),
-    /// Push scripts and UI to the running game whenever the unpacked tree changes
-    ///
-    /// Watches DIR (written by `save unpack`) and the --include directories.
-    /// After a change (debounced) the scripts and UI are bundled as `save pack`
-    /// does and sent with Save & Play. This reloads the whole game and discards
-    /// unsaved changes in it, so running watch counts as consent; scripts or UI
-    /// missing in the source are deleted in the game. Only scripts and UI are
-    /// pushed: other changes are reported and need a full pack and load.
-    /// Errors are printed and the watch keeps running. The game's `print`
-    /// output and Lua errors are shown. Ctrl+C stops.
-    Watch(WatchCli),
     /// Print a shell completion script to stdout
     ///
     /// See the README for how to install it for your shell.
@@ -89,180 +70,6 @@ struct McpCli {
     /// Project directory; every path an MCP tool reads must be inside it (default: the current directory)
     #[arg(long, value_name = "DIR")]
     root: Option<PathBuf>,
-}
-
-#[derive(clap::Args)]
-struct WatchCli {
-    /// The directory written by `save unpack`
-    dir: PathBuf,
-    /// Inline `require("Name")` and `<Include src="Name"/>` from this directory
-    /// and watch it too; repeatable, searched in order
-    #[arg(long, value_name = "LIB_DIR")]
-    include: Vec<PathBuf>,
-    /// The project config whose manifest resolves `asset:{PATH}` placeholders
-    /// [default: ttskit.toml in the current directory if it exists]
-    #[arg(long, value_name = "FILE")]
-    config: Option<PathBuf>,
-    /// Push once and exit (for editor tasks), then show the game's console
-    /// output until --quiet-ms pass without a message
-    #[arg(long)]
-    once: bool,
-    /// Also write the packed save to this file on every change (atomically;
-    /// an existing file is overwritten, and only when its content changes)
-    #[arg(long, value_name = "SAVE.json")]
-    pack_to: Option<PathBuf>,
-    /// Milliseconds without file changes before a push starts
-    #[arg(long, default_value_t = watch::DEFAULT_DEBOUNCE.as_millis() as u64, value_name = "MILLISECONDS")]
-    debounce_ms: u64,
-    #[command(flatten)]
-    quiet: QuietWindow,
-    #[command(flatten)]
-    ports: EditorPorts,
-}
-
-/// How long to keep listening after the last message (shared by `exec` and
-/// `console`).
-#[derive(clap::Args)]
-struct QuietWindow {
-    /// Stop after this many milliseconds without a message
-    #[arg(long, default_value_t = 1000, value_name = "MILLISECONDS")]
-    quiet_ms: u64,
-}
-
-/// Ports of the External Editor API.
-#[derive(clap::Args)]
-struct EditorPorts {
-    /// Port the game listens on
-    #[arg(long, default_value_t = ttskit_editor::GAME_PORT)]
-    game_port: u16,
-    /// Port this command listens on for the game's replies
-    #[arg(long, default_value_t = ttskit_editor::EDITOR_PORT)]
-    editor_port: u16,
-    /// Seconds to wait for connecting, sending and for the game's reply
-    #[arg(long, default_value_t = ttskit_editor::DEFAULT_TIMEOUT.as_secs(), value_name = "SECONDS")]
-    timeout: u64,
-}
-
-impl EditorPorts {
-    fn endpoints(&self) -> editor::Endpoints {
-        let mut ep = editor::Endpoints::new(self.game_port, self.editor_port);
-        ep.timeout = std::time::Duration::from_secs(self.timeout);
-        ep
-    }
-}
-
-#[derive(Subcommand)]
-enum EditorCommand {
-    /// List the objects with a script or UI in the loaded game (read-only)
-    GetScripts(EditorGetScriptsCli),
-    /// Send the scripts and UI of an unpacked save to the game and reload it (Save & Play)
-    ///
-    /// Reloads the whole game and discards unsaved changes in it. Only objects
-    /// whose script or UI differ from the game are sent, each with both fields
-    /// in full. Without --yes the changes are shown and nothing is sent.
-    SaveAndPlay(EditorSaveAndPlayCli),
-    /// Run Lua in the game and print what it reports
-    ///
-    /// Runs in the context of an object (default: Global). The object must
-    /// already have a script, or the game reports an error. The game was not
-    /// observed to answer `return` statements, so use `print(...)` for output;
-    /// a returned value is shown if the game sends one. Output printed by the
-    /// game's own scripts in the meantime is included. A Lua error makes the
-    /// command fail.
-    Exec(EditorExecCli),
-    /// Print the game's `print` output and Lua errors, stamped on arrival
-    ///
-    /// Without --follow, listens until --quiet-ms pass without a message (or
-    /// --timeout seconds in total) and exits 0; with --follow, runs until
-    /// Ctrl+C. Only messages that arrive while this runs are seen, and it holds
-    /// the editor port, so other `editor` commands cannot run meanwhile. The
-    /// game sends no timestamp and no origin for `print`; a Lua error shows the
-    /// GUID of the failing object. Lua errors are output and do not change the
-    /// exit status. `--json` prints one JSON object per line.
-    Console(EditorConsoleCli),
-    /// Send a custom message to the game's `onExternalMessage` handler
-    ///
-    /// The message must be a JSON object; the game ignores anything else.
-    /// The game does not acknowledge it, so success only means it was sent.
-    Send(EditorSendCli),
-}
-
-#[derive(clap::Args)]
-struct EditorGetScriptsCli {
-    /// Print the full scripts and UI as JSON instead of a summary
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    ports: EditorPorts,
-}
-
-#[derive(clap::Args)]
-struct EditorSaveAndPlayCli {
-    /// A directory written by `save unpack`; objects are matched by GUID
-    dir: PathBuf,
-    /// Inline `require("Name")` and `<Include src="Name"/>` from this
-    /// directory, as `save pack --include` does; repeatable
-    #[arg(long, value_name = "LIB_DIR")]
-    include: Vec<PathBuf>,
-    /// The project config whose manifest resolves `asset:{PATH}` placeholders
-    /// [default: ttskit.toml in the current directory if it exists]
-    #[arg(long, value_name = "FILE")]
-    config: Option<PathBuf>,
-    /// Show the changes and send nothing
-    #[arg(long)]
-    dry_run: bool,
-    /// Really send the changes (required; the game reloads)
-    #[arg(long)]
-    yes: bool,
-    /// Allow scripts or UI that exist in the game but not in the source to be deleted
-    #[arg(long)]
-    allow_delete: bool,
-    /// Print machine-readable JSON instead of text
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    ports: EditorPorts,
-}
-
-#[derive(clap::Args)]
-struct EditorExecCli {
-    /// The Lua code to run
-    code: String,
-    /// GUID of the object to run in; the default `-1` is Global
-    #[arg(long, default_value = ttskit_editor::GLOBAL_GUID)]
-    guid: String,
-    #[command(flatten)]
-    quiet: QuietWindow,
-    /// Print machine-readable JSON instead of text
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    ports: EditorPorts,
-}
-
-#[derive(clap::Args)]
-struct EditorConsoleCli {
-    /// Keep running until interrupted instead of exiting when output stops
-    #[arg(long, conflicts_with_all = ["quiet_ms"])]
-    follow: bool,
-    /// Print one JSON object per line instead of text
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    quiet: QuietWindow,
-    #[command(flatten)]
-    ports: EditorPorts,
-}
-
-#[derive(clap::Args)]
-struct EditorSendCli {
-    /// A JSON object, for example '{"action":"ping"}'
-    message: String,
-    /// Print machine-readable JSON instead of text
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    ports: EditorPorts,
 }
 
 #[derive(Subcommand)]
@@ -1490,110 +1297,6 @@ fn run_simple(command: Command) -> Result<(), CliError> {
             Ok(())
         }
         Command::Mcp(McpCli { root }) => Ok(mcp::run(root.as_deref())?),
-        Command::Watch(WatchCli {
-            dir,
-            include,
-            config,
-            once,
-            pack_to,
-            debounce_ms,
-            quiet,
-            ports,
-        }) => {
-            let options = watch::WatchOptions {
-                dir,
-                includes: include,
-                config,
-                once,
-                pack_to,
-                quiet: std::time::Duration::from_millis(quiet.quiet_ms),
-                debounce: std::time::Duration::from_millis(debounce_ms),
-            };
-            // Unlocked handles: they are Send, the locked ones are not.
-            let mut out = std::io::stdout();
-            let mut err = std::io::stderr();
-            watch::run(options, ports.endpoints(), &mut out, &mut err)?;
-            out.flush().map_err(|e| e.to_string().into())
-        }
-        Command::Editor {
-            command: EditorCommand::GetScripts(EditorGetScriptsCli { json, ports }),
-        } => {
-            let mut out = std::io::stdout().lock();
-            editor::get_scripts(ports.endpoints(), json, &mut out)?;
-            out.flush().map_err(|e| e.to_string().into())
-        }
-        Command::Editor {
-            command:
-                EditorCommand::SaveAndPlay(EditorSaveAndPlayCli {
-                    dir,
-                    include,
-                    config,
-                    dry_run,
-                    yes,
-                    allow_delete,
-                    json,
-                    ports,
-                }),
-        } => {
-            // Read and pack the tree before touching the game.
-            let desired = editor::desired_from_tree(&dir, include, config.as_deref())?;
-            let mut out = std::io::stdout().lock();
-            let options = editor::SaveAndPlayOptions {
-                dry_run,
-                yes,
-                allow_delete,
-                json,
-            };
-            editor::save_and_play(&desired, ports.endpoints(), options, &mut out)?;
-            out.flush().map_err(|e| e.to_string().into())
-        }
-        Command::Editor {
-            command:
-                EditorCommand::Exec(EditorExecCli {
-                    code,
-                    guid,
-                    quiet,
-                    json,
-                    ports,
-                }),
-        } => {
-            let mut out = std::io::stdout().lock();
-            let wait = std::time::Duration::from_millis(quiet.quiet_ms);
-            editor::exec(&code, &guid, wait, json, ports.endpoints(), &mut out)?;
-            out.flush().map_err(|e| e.to_string().into())
-        }
-        Command::Editor {
-            command:
-                EditorCommand::Console(EditorConsoleCli {
-                    follow,
-                    json,
-                    quiet,
-                    ports,
-                }),
-        } => {
-            let mode = if follow {
-                editor::ConsoleMode::Follow
-            } else {
-                editor::ConsoleMode::Once {
-                    quiet: std::time::Duration::from_millis(quiet.quiet_ms),
-                }
-            };
-            let mut out = std::io::stdout().lock();
-            editor::console(mode, json, ports.endpoints(), &mut out)?;
-            out.flush().map_err(|e| e.to_string().into())
-        }
-        Command::Editor {
-            command:
-                EditorCommand::Send(EditorSendCli {
-                    message,
-                    json,
-                    ports,
-                }),
-        } => {
-            let mut out = std::io::stdout().lock();
-            editor::send_message(&message, json, ports.endpoints(), &mut out)?;
-            out.flush().map_err(|e| e.to_string().into())
-        }
         Command::Save {
             command:
                 SaveCommand::Unpack(SaveUnpackCli {
@@ -2010,9 +1713,6 @@ fn run_simple(command: Command) -> Result<(), CliError> {
         } => unreachable!("handled by run"),
     }
 }
-
-/// Exit code of `editor` commands when the game does not accept a connection.
-const EXIT_GAME_UNREACHABLE: u8 = 3;
 
 /// Exit code of `cloud status`: 0 in sync, 2 otherwise.
 fn status_exit_code(in_sync: bool) -> ExitCode {
@@ -2645,16 +2345,36 @@ fn run_image_build(args: image::BuildArgs) -> Result<ExitCode, CliError> {
     })
 }
 
+/// A command failure; `main` prints it and exits with status 1.
+#[derive(Debug)]
+pub struct CliError {
+    pub message: String,
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for CliError {
+    fn from(message: String) -> Self {
+        Self { message }
+    }
+}
+
+impl From<&str> for CliError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");
-            if error.game_unreachable {
-                ExitCode::from(EXIT_GAME_UNREACHABLE)
-            } else {
-                ExitCode::FAILURE
-            }
+            ExitCode::FAILURE
         }
     }
 }
