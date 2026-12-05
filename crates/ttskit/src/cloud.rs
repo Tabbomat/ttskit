@@ -39,7 +39,6 @@ fn quota_json(quota: Option<Quota>) -> serde_json::Value {
 }
 
 /// Opens the Steam Cloud backend: connects to the running Steam client.
-/// Shared by the CLI and the MCP server.
 #[cfg(feature = "steam")]
 pub fn connect() -> Result<Box<dyn CloudBackend>, String> {
     ttskit_cloud::SteamCloud::connect()

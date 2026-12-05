@@ -835,8 +835,8 @@ fn save_pack_include_bundles_modules_and_names_missing_ones() {
 // ---- removed commands ----
 
 #[test]
-fn editor_and_watch_are_unknown_subcommands() {
-    for command in ["editor", "watch"] {
+fn removed_commands_are_unknown_subcommands() {
+    for command in ["editor", "watch", "mcp"] {
         let output = ttskit(&[command, "--help"]);
         assert_eq!(output.status.code(), Some(2), "{command}");
         assert!(
@@ -844,102 +844,6 @@ fn editor_and_watch_are_unknown_subcommands() {
             "{command}: {}",
             stderr(&output)
         );
-    }
-}
-
-// ---- mcp ----
-
-#[test]
-fn mcp_serves_on_stdio_and_exits_zero_when_stdin_closes() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ttskit"))
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    // Read on a thread so that a hung server fails the test instead of hanging it.
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            if tx.send(line.unwrap()).is_err() {
-                break;
-            }
-        }
-    });
-    let mut send = |doc: serde_json::Value| {
-        writeln!(stdin, "{doc}").unwrap();
-        stdin.flush().unwrap();
-    };
-    let response = |id: u64| -> serde_json::Value {
-        loop {
-            let line = rx
-                .recv_timeout(Duration::from_secs(20))
-                .expect("a response line");
-            let doc: serde_json::Value = serde_json::from_str(&line)
-                .unwrap_or_else(|e| panic!("stdout must carry only JSON-RPC, got {line:?}: {e}"));
-            if doc["id"] == id {
-                return doc;
-            }
-        }
-    };
-    send(serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {"name": "test-client", "version": "0"}
-        }
-    }));
-    assert_eq!(response(1)["result"]["serverInfo"]["name"], "ttskit");
-    send(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    send(serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
-    assert_eq!(
-        response(2)["result"]["tools"].as_array().unwrap().len(),
-        7 + 10 * usize::from(cfg!(feature = "steam")) + 3 * usize::from(cfg!(feature = "image"))
-    );
-
-    drop(stdin);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            panic!("ttskit mcp did not exit after stdin closed");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0));
-}
-
-#[test]
-fn mcp_with_a_missing_root_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("nope");
-    let output = ttskit(&["mcp", "--root", missing.to_str().unwrap()]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("root"));
-    assert!(stdout(&output).is_empty());
-}
-
-#[test]
-fn mcp_rejects_the_removed_game_connection_flags() {
-    for flag in [
-        "--console-buffer",
-        "--game-port",
-        "--editor-port",
-        "--timeout",
-    ] {
-        let output = ttskit(&["mcp", flag, "1"]);
-        assert_eq!(output.status.code(), Some(2), "{flag}");
     }
 }
 

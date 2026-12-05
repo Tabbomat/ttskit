@@ -6,7 +6,6 @@ mod fetch_assets;
 mod http;
 mod image;
 mod lint;
-mod mcp;
 mod rehost;
 mod rewrite_urls;
 mod save;
@@ -47,11 +46,6 @@ enum Command {
         #[command(subcommand)]
         command: SaveCommand,
     },
-    /// Run a Model Context Protocol server on stdio that exposes the save, image and cloud tools to AI assistants (unofficial)
-    ///
-    /// Stdout is reserved for the protocol; diagnostics go to stderr. Exits
-    /// when stdin closes.
-    Mcp(McpCli),
     /// Print a shell completion script to stdout
     ///
     /// See the README for how to install it for your shell.
@@ -63,13 +57,6 @@ struct CompletionsCli {
     /// The shell to generate the script for
     #[arg(value_enum)]
     shell: Shell,
-}
-
-#[derive(clap::Args)]
-struct McpCli {
-    /// Project directory; every path an MCP tool reads must be inside it (default: the current directory)
-    #[arg(long, value_name = "DIR")]
-    root: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -1296,7 +1283,6 @@ fn run_simple(command: Command) -> Result<(), CliError> {
             out.flush().map_err(|e| e.to_string())?;
             Ok(())
         }
-        Command::Mcp(McpCli { root }) => Ok(mcp::run(root.as_deref())?),
         Command::Save {
             command:
                 SaveCommand::Unpack(SaveUnpackCli {
