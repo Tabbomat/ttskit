@@ -145,6 +145,23 @@ source <(ttskit completions bash)
 zsh and fish: save the output as `_ttskit` in a directory on your `fpath`, or
 as `~/.config/fish/completions/ttskit.fish`.
 
+## Scripting and AI agents
+
+Commands that report a result take `--json`: one JSON document on stdout
+(snake_case keys), with errors, warnings, progress and prompts on stderr.
+Destructive commands print their plan with `--dry-run` (in the JSON too) and
+need `--yes` to act. Exit codes are the same with and without `--json`:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success, also for a dry run that would change something |
+| 1 | Failure; the error is on stderr |
+| 2 | Usage error (unknown command, bad or conflicting flags) |
+| 3 | Ran fine and found something: lint findings, differing saves, dead URLs, failed downloads, image check findings, a cloud folder out of sync |
+
+[AGENTS.md](AGENTS.md) (also in the release zip) is a short guide for AI
+assistants that drive ttskit from a shell.
+
 ## Asset placeholders
 
 Sources can name pushed assets by `asset:{PATH}` placeholders (PATH relative to the project's local directory) instead of URLs. `ttskit save pack` resolves them from `ttskit.manifest.json` (config: `--config`, else `ttskit.toml` in the current directory) and refuses stale entries unless `--allow-stale`; `ttskit save unpack --assets` writes placeholders for URLs that exactly match a manifest entry. See [docs/pack-layout.md](docs/pack-layout.md#asset-placeholders).
