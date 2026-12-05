@@ -67,9 +67,14 @@ Things found while using the CLI that its help does not make obvious.
   plus `nextOffset`; pass `{"offset": N}` to get the rest.
 - `saves save` writes only into a folder that exists under `Saves`
   (`folder_not_found` otherwise); create the folder first.
-- Lua runtime errors do not necessarily reach `tts logs` or the chat. A
-  script that stopped on a failed `require` left no trace in either; check
-  the effect with `lua run` instead.
+- Lua runtime errors and Project Folder messages go to chat's **system**
+  channel: `tts call chat.read --args '{"channel":"system"}'`. The default
+  (game) channel and `tts logs` do not show them. Chat history is paged from
+  the oldest message: read `total` first, then pass an `offset` near it.
+- `events read` is paged from the oldest event too; follow `nextCursor`
+  until `latestCursor`. Old events are evicted (`gap: true`).
+- `lua run` code has no `require`; it runs in the target script's
+  environment and can read its globals.
 
 ### Screenshots
 
@@ -112,9 +117,37 @@ player has no seat, for example in a hotseat game before a colour is chosen.
   Steam ID; only the player whose turn it is has `local: true`.
 - `session start --help` says `--players` takes 2 to 10, the command's JSON
   schema says 2 to 16.
-- `saves load` replaces the current table. Starting and leaving an empty
-  singleplayer session seemed to replace the "Last Table" entry under
-  Games > Recent.
+- `saves load` replaces the current table but keeps the session: in a
+  hotseat game, the players, names and seats survived several loads.
+- Leaving a session overwrites `Saves\TS_AutoSave_LastTable.json`, the "Last
+  Table" entry under Games > Recent, with the table being left, even an
+  empty one. Leave from the table you want to find there again. The game
+  also autosaves every few minutes, rotating through `TS_AutoSave.json`,
+  `TS_AutoSave_2.json` and `TS_AutoSave_3.json`.
+
+### Steam Cloud and Workshop
+
+The game has its own Steam Cloud commands, overlapping with `ttskit cloud`:
+`cloud.list`, `cloud.upload` (one local file up to 100 MiB into an existing
+folder; returns the shared URL once the upload completes), `cloud.delete`,
+`cloud.move`, `cloud.folder-create`, `cloud.folder-delete` and
+`cloud.folder-move`. Changes need the `revision` (files) or
+`foldersRevision` (folders) from `cloud.list`, deletions also
+`confirm: true`. Unlike `ttskit cloud`, they need the game running.
+
+- `cloud.list` returns `folders`, quota (`totalBytes`, `availableBytes`),
+  `uploading`, and per file `id`, `name`, `url`, `size`, `date`, `folder`
+  and `revision`. It is paged (`limit` up to 200).
+- In beta 2, nested folders are listed with a backslash (`Game\decks`), but
+  the `folder` filter accepts only forward slashes, and `Game/decks` is
+  reported as `folder_not_found`. List a nested folder with
+  `{"folder": "Game", "recursive": true}` and filter the result instead.
+- Only listing was tried; uploads and deletions were not.
+
+Workshop: `workshop.list` / `workshop.load` (installed mods),
+`workshop.owned` (your published items), `workshop.publish` and
+`workshop.update` (the normal uploader; never repeat one after a timeout,
+read `workshop.status` instead). Not tried.
 
 ## Last verified
 

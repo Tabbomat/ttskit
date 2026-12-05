@@ -24,9 +24,15 @@ Paths below are relative to the game's user folder,
   editors and AI agents to work on scripts.
 - The **Library** holds versioned, reusable script folders. Importing one
   copies it into the mod: the mod carries its own copy, players need nothing.
-- Saves gain two fields: a top-level `ProjectURL` and a per-object
-  `LuaProject` (`{"Format": "Default", "Hash": "..."}`).
+- Saves gain new fields: a top-level `ProjectURL`, `LuaProject`
+  (`{"Format": "Default", "Hash": "...", "Files": {...}}`, top-level for
+  Global and per object) and a top-level `VisualUI` for the new UI Builder.
+  `ttskit save unpack` and `save pack --keep-eol` round-trip all of them byte
+  for byte.
 - Scripts in saves written by 2.0 use LF line endings.
+- Lua errors and Project Folder messages go to chat's **system** channel
+  (`tts call chat.read --args '{"channel":"system"}'`) and to the Script
+  window's status bar, not to the game channel or `tts logs`.
 
 ## Folders on disk
 
@@ -49,7 +55,7 @@ recommended for having correct Lua behavior."
 
 | Format | `require` | How it is stored |
 | --- | --- | --- |
-| Default | Lua's own `require` semantics: a module runs once, one returning nothing loads as `true`, requiring a module that is still loading is an error. Module names use **dots** (`require("lib.colors.hex")`). | A luabundle-style wrapper (`-- Bundled by luabundle {"version":"1.6.0"}`) with dotted module names, plus `LuaProject.Format = "Default"` on the object. |
+| Default | Lua's own `require` semantics: a module runs once, one returning nothing loads as `true`, requiring a module that is still loading is an error. Module names use **dots** (`require("lib.colors.hex")`). | A luabundle-style wrapper (`-- Bundled by luabundle {"version":"1.6.0"}`) with dotted module names, plus `LuaProject` with `Format: "Default"` (top-level for Global, on the object otherwise). |
 | Legacy (VSCode) | "As the VS Code extension bundles files": module names as written, slashes allowed (`require("lib/colors/hex")`); in a circular require the closing `require` gets `nil`. | The luabundle wrapper as written by the bundler (version string kept). No `LuaProject` field. |
 | Legacy (Atom) | `#include` pastes the file in place. | As the Atom plugin wrote it. |
 
@@ -66,23 +72,63 @@ What was observed:
   (`my-lib.colors.hex`), and `LuaProject = {"Format": "Default", ...}`.
 - In a Default-format script, `require("lib/colors/hex")` fails with
   `module 'lib/colors/hex' not found: module names use dots (require "lib.colors.hex")`.
-  The failure stopped the whole object script (its `onLoad`, `onSave` and
-  globals were missing) and left **no message in chat or in `tts logs`**.
-  Check with `tts lua run` (does a global the script sets exist?) after a
-  reload. Use dotted names in code that should work in both formats; a
-  Legacy (VSCode) bundle accepts whatever spelling its bundler registered.
-- A legacy script gets a **Convert & Save** button. Converting makes a
-  backup first, turns included files into modules (or pastes them in where
-  they cannot be modules: included more than once, inside a function, with a
-  top-level `return`, sharing locals), renames modules to dotted names and
-  rewrites the `require` calls to match. The scripts must be stopped first.
+  The failure stops the whole object script (its `onLoad`, `onSave` and
+  globals are missing). The error appears in chat's system channel and in
+  the Script window's status bar, not in the game channel or `tts logs`.
+  Use dotted names in code that should work in both formats; a Legacy
+  (VSCode) bundle accepts whatever spelling its bundler registered.
+- A plain script (not bundled) has no `require` at all: calling it fails
+  with `attempt to call a nil value`. The same holds for code run with
+  `tts lua run`.
+- A legacy script gets a **Convert & Save** button (title bar). The
+  confirmation lists what becomes a module and how many `require` calls are
+  rewritten. Converting makes a backup first, turns included files into
+  modules (or pastes them in where they cannot be modules: included more than
+  once, inside a function, with a top-level `return`, sharing locals),
+  renames modules to dotted names and rewrites the `require` calls to match.
+  The scripts must be stopped first. Converting a luabundle Global with 72
+  modules rewrote 239 `require` calls, registered every module under its
+  dotted name, added a top-level `LuaProject` and saved the mod file at once;
+  the mod ran unchanged afterwards.
 - Bundles written by `ttskit save pack --include` use the luabundle registry
   and slash or dot names as written, so the game treats them as Legacy
   (VSCode).
 
-The meaning of `LuaProject.Hash` is not known; it is not the MD5 of the
-object's `LuaScript`. Global has no `LuaProject` field in the saves seen so
-far, even after a save from a Project Folder.
+### `LuaProject`
+
+```json
+"LuaProject": {
+  "Format": "Default",
+  "Hash": "5c0ce33f6f2dd8fa4f424fd4e550bbef",
+  "Files": { "my-lib/manifest": "return {\n    name = \"my-lib\", ... }" }
+}
+```
+
+- `Files` maps file paths (slashes, no extension) to source text. It holds
+  the script's files that no literal `require` reaches, such as a library's
+  `manifest.lua`; those are registered in the bundle as well. A file only
+  reached through `pcall(require, "...")` counts as unreached. When every
+  file is required, `Files` is absent or nearly empty.
+- `Hash` guards the format. Its algorithm is unknown (it is not the MD5 of
+  `LuaScript`, of the root source or of `Files`). If `LuaScript` is changed
+  outside the Script window and `Hash` no longer matches, the game prints on
+  load: "*name*'s script was changed outside the Script window (by the VS
+  Code extension, setLuaScript, or a version of the game without script
+  projects), so it runs with its legacy require again. Convert it in the
+  Script window to use Lua's own require." The script still runs: legacy
+  `require` finds the modules under the names the bundle registers. A
+  `scripts set` from the CLI has the same effect.
+- After an outside edit, the game treats `LuaScript` as the truth: a plain
+  table save writes all three fields back unchanged, and a Project Folder
+  export writes module files from the bundle, not from the stale `Files`.
+- Legacy scripts have no `LuaProject`. A Global that was never converted
+  has none, even after saves from a Project Folder.
+
+For ttskit this means: editing a Default-format script with ttskit (or
+any tool) works, but demotes it to legacy `require` until it is converted
+again in the Script window. See
+[issue #56](https://github.com/Tabbomat/ttskit/issues/56) for writing the
+Default format from `ttskit save pack`.
 
 ## Ways to edit scripts outside the game
 
@@ -134,6 +180,13 @@ Flex Table Control · bd69bd/Flex Table Control · bd69bd.lua
   `WhenFilesChange` (the mod restarts as soon as a file is saved).
 - `project.unlink` turns the mapping off on this computer; the mod keeps its
   `ProjectURL` and the folder is left alone.
+- `project.link` sets the loaded mod's `ProjectURL` at once (in memory); the
+  next save of the table, by any means, writes it. Linking a second folder
+  to the same mod replaces the URL.
+- Every step is reported in chat's system channel, for example
+  `Project Folder: 1 script taken from <folder>.`, `File saved to <path>`,
+  `Saved the scripts to <save name>.`, `Restarted the mod from its scripts as
+  edited.` Read it to see which save file `save-and-play` wrote.
 
 ## The Library
 
@@ -225,11 +278,16 @@ library meant for both formats should use dotted names in its own internal
   (`local.ide.declaration_style`, `local.ide.type_annotations`: TTS, LuaLS or
   both). The severity of each check is a setting, `local.ide.problem_*`
   (Off, Info, Warning, Error).
-- `tts call debugger.status` reports a **Debug Adapter Protocol** endpoint on
-  `127.0.0.1` (port shown in the reply; one client at a time). The setting
-  `local.ide.vs_code_debugging` is probably its switch (not tried). In the
-  editor, F9 or a click in
-  the gutter sets a breakpoint and Space suspends at the cursor.
+- **Runtime errors** are printed in chat's system channel, with the script
+  name, position and a stack, for example
+  `[Flex Table Control - bd69bd] Lua Error <onLoad>: ...:(1,24-42): boom in onLoad`,
+  and shown in the Script window's status bar. The game channel and
+  `tts logs` stay silent. After a reload, read the system channel
+  (`tts call chat.read --args '{"channel":"system"}'`; it is paged, so read
+  from `total` minus a few). `events read` only reports `table.loaded` and
+  `scripts.loaded` (with a `scriptCount`), no errors.
+- In the editor, F9 or a click in the gutter sets a breakpoint and Space
+  suspends at the cursor.
 - `local.ide.execution_mode`: `Default` runs scripts on the game's thread and
   moves them to their own thread the first time the debugger is used;
   `Debug` always uses their own thread; `ParityCheck` runs both and reports
@@ -242,6 +300,31 @@ library meant for both formats should use dotted names in its own internal
   (continue the stopped session without a reset, so `onLoad` is usually
   skipped), Suspend (pause for debugging), Save Project (write the scripts
   into the save file, leaving everything else in it as it was).
+
+### The DAP debugger
+
+`tts call debugger.status` reports a **Debug Adapter Protocol** endpoint:
+`{"enabled": true, "running": true, "host": "127.0.0.1", "port": 41912,
+"protocol": "dap", "maxClients": 1}` (the port may differ). Any DAP client
+can attach over TCP (VS Code, or a short script; messages are JSON with a
+`Content-Length` header). Observed with a minimal client:
+
+- `initialize`, then `attach` with no arguments, then `configurationDone`.
+  The adapter announces itself as MoonSharp 3.0 and prints each loaded
+  source per script (`[Global] Loaded source 'Global'`, plus the built-in
+  `JSON`, `Wait.collect`, `Vector` and `Color`).
+- Capabilities: conditional breakpoints, evaluate for hovers, exception info,
+  delayed stack trace loading, `source` requests; no function breakpoints,
+  no `loadedSources`.
+- `threads`: one DAP thread per running script (`Global`, then one per
+  scripted object, named like `Main board - 7c3c8b`).
+- `pause` on a thread stops it at its next Lua instruction (a `stopped`
+  event follows once the script runs). `stackTrace`, `scopes` (Local,
+  Closure, Global, Self) and `evaluate` work; `evaluate` reads values but
+  "Dynamic Expressions cannot call functions". `continue` resumes; the game
+  ran normally afterwards.
+- The setting `local.ide.vs_code_debugging` is probably the switch for this
+  endpoint (not tried).
 
 ## Backups
 
@@ -280,6 +363,56 @@ files belong to your computer, not to any mod.
   activate the Stop button first.
 - All editor settings are `local.ide.*` in `tts settings list` (the list is
   paged: pass `offset`), readable and writable with `settings get` / `set`.
+- The title-bar buttons keep their positions in `menu inspect` (Stop is the
+  button whose tooltip starts with `Stop:`), but the window's layout changes
+  between openings: the file tree scrolls, the Project Folder header comes
+  and goes, an error bar appears. Take a new screenshot before every
+  coordinate click.
+- The `select` action of a `ScriptSolutionTree` took an index array but did
+  not change the selection in a test; a right-click with `input sequence`
+  selects the item under the pointer.
+- Hover-only buttons (the Library row's Import button) did not appear for a
+  synthetic hover: `input sequence` releases the pointer when it finishes.
+- The Convert & Save confirmation is a normal dialog: `menu inspect` shows
+  its text (read all of it with `menu read`) and its Cancel and
+  Convert & Save buttons.
+
+## The UI Builder (`VisualUI`)
+
+Besides the legacy XML UI (`XmlUI`), 2.0 has a visual UI Builder (Modding >
+UI Builder) and the `ui.authoring.*` commands. Attaching a document to
+Global adds a top-level `VisualUI` to the save:
+
+```json
+"VisualUI": {
+  "Document": {
+    "format": "tts-ui", "version": 1, "id": "ui-...", "root": "root",
+    "nodes": {
+      "root": { "component": "tts.window", "props": { "title": "..." }, "children": ["content"] },
+      "increment": { "component": "tts.button", "props": { "label": "+1" },
+                     "events": { "activate": { "callback": "counterAdd" } } }
+    }
+  },
+  "Placement": { "anchor": "center", "x": 0, "y": 0 }
+}
+```
+
+- The document is a flat map of nodes (`component`, `props`, `style`,
+  `children`, `events`); callbacks name Lua functions of the script it is
+  attached to. Attaching never changes the Lua script;
+  `ui.authoring.luaStarter` generates starter Lua as text.
+- Workflow: `ui.authoring.read` (gives the draft `revision`),
+  `ui.authoring.create` with a template (`blank`, `counter`, `form`,
+  `inventory`, `window`, `settings`, `object-actions`, `round-tracker`,
+  `style`), `ui.authoring.edit` with a JSON Merge Patch,
+  `ui.authoring.validate`, then `ui.authoring.attachment` (gives the target's
+  attachment revision) and `ui.authoring.attach` with both revisions.
+  `ui.catalog` lists components and properties; it calls itself
+  experimental until the creator release.
+- Drafts can be saved to and opened from local `.tts-ui` files
+  (`ui.authoring.save`, `ui.authoring.open`).
+- `ttskit save unpack` keeps `VisualUI` inside `save.json`; the round trip is
+  byte for byte.
 
 ## Last verified
 
