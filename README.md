@@ -81,7 +81,9 @@ ttskit image optimize deck/ --out-dir deck-small/
 ```
 
 **The running game** (scripts, Lua, loading saves): use the game's own CLI and
-MCP server; see [Using the game's MCP server](docs/tts-mcp.md).
+MCP server; see [Using the game's MCP server](docs/tts-mcp.md) and, for the
+new script editor, Project Folders and the script Library,
+[The Tabletop Simulator 2.0 script editor](docs/tts-script-editor.md).
 
 ## Requirements
 

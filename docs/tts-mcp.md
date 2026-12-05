@@ -44,8 +44,80 @@ for example loading a packed save (`saves.load`), pushing scripts (`scripts.set`
 then `scripts.reload`), running Lua (`lua.run`) and checking Lua
 (`scripts.check`).
 
+The game's new script editor (Project Folders, script formats, the Library of
+shared code, debugging) is described in
+[The Tabletop Simulator 2.0 script editor](tts-script-editor.md).
+
+## Practical notes
+
+Things found while using the CLI that its help does not make obvious.
+
+### Calling it
+
+- `tts --json <command>` prints one JSON envelope: `state` (`succeeded`,
+  `failed`, ...), `result` and `error`. Global flags such as `--json` go
+  before the command.
+- Commands without a CLI wrapper run as `tts --json call <api.name> --args '<json>'`.
+  Windows PowerShell 5.1 mangles double quotes inside arguments to native
+  programs, so the JSON arrives broken (`Unexpected positional argument`).
+  Use `--args-file <file>` or pipe the JSON into `--args-stdin` instead.
+- Searching the catalog needs the game's own words: `commands --query
+  screenshot` finds nothing, `--query capture` finds `view.capture`.
+- Some lists are paged: `settings list` returns 100 of about 700 settings
+  plus `nextOffset`; pass `{"offset": N}` to get the rest.
+- `saves save` writes only into a folder that exists under `Saves`
+  (`folder_not_found` otherwise); create the folder first.
+- Lua runtime errors do not necessarily reach `tts logs` or the chat. A
+  script that stopped on a failed `require` left no trace in either; check
+  the effect with `lua run` instead.
+
+### Screenshots
+
+`tts camera capture <file.jpg>` saves what the game shows, menus and UI
+included, also at the main menu. The path is positional; `--max-width`
+(320 to 1920, default 1280), `--quality` and `--overwrite` are optional. The
+MCP tool `view.capture` returns the image directly. It fails with
+`player_required: The local player has no active pointer.` while the local
+player has no seat, for example in a hotseat game before a colour is chosen.
+
+### Driving the menus
+
+- `menu list` names the destinations (`Scripting`, `Games`, `settings:GAME`,
+  ...); `menu open <id>` opens one.
+- `menu inspect --scope foreground --actionable-only` lists the controls of
+  the frontmost window with an `id` and a `revision`, plus a `snapshot` id.
+  `menu act <id> <action> --snapshot <s> --revision <r>` operates one
+  (`activate`, `set --value <json>`, `select`, `scroll-item`, `context`, ...).
+  Inspect again after every action: snapshots and revisions go stale.
+- Labels are localized and can change between beta versions. Prefer the
+  structure where possible: control kind, `styleTarget.variant` (`primary`
+  for a dialog's default button), the order of items.
+- Right-click menus (for example in the script editor's file tree) do not
+  appear in `menu inspect`. Take a screenshot to find the item, then use
+  `input sequence` (`tts call input.sequence`) with normalized coordinates:
+  move in one step, press in the next (hold 50 to 100 ms), release in a
+  third. Dialogs opened that way show up in `menu inspect` again.
+
+### Starting sessions
+
+- `tts session start --mode singleplayer` (or `hotseat`, `host`) works only
+  from the main menu; then read `tts status` until `phase` is `ready`.
+  `tts session leave --confirm` goes back to the main menu.
+- **Hotseat:** `session start --mode hotseat --players 3` reaches `ready`
+  within a second, but the table is not usable yet. The game then asks each
+  player in turn for a name (a text field preset to "Player N", Cancel,
+  Confirm) and a seat colour (`Black (Game Master)`, `White`, `Red`, ...),
+  so three players means six dialogs. Handle them with `menu inspect` and
+  `menu act`. Afterwards `players list` shows every player with the same
+  Steam ID; only the player whose turn it is has `local: true`.
+- `session start --help` says `--players` takes 2 to 10, the command's JSON
+  schema says 2 to 16.
+- `saves load` replaces the current table. Starting and leaving an empty
+  singleplayer session seemed to replace the "Last Table" entry under
+  Games > Recent.
+
 ## Last verified
 
-With the 2.0 public beta, CLI 1.1.0, protocol 1, December 2026. If the game's
-files are missing or say something different, they win and this page needs an
-update.
+With the 2.0 public beta 2 (game v20.0.2), CLI 1.1.0, protocol 1, December
+2026. If the game's files are missing or say something different, they win and
+this page needs an update.
