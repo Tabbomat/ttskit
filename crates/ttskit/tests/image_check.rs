@@ -44,12 +44,12 @@ fn clean_files_exit_0() {
 }
 
 #[test]
-fn findings_exit_2_and_name_the_rule() {
+fn findings_exit_3_and_name_the_rule() {
     let dir = tempfile::tempdir().unwrap();
     let png = dir.path().join("big.png");
     rgb(&png, 40, 8);
     let output = run(&[s(&png), "--max-side", "32"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     assert!(
         stdout(&output).contains("side-too-long"),
         "{}",
@@ -81,7 +81,7 @@ fn json_has_limits_images_and_findings() {
         .save_with_format(&png, image::ImageFormat::Png)
         .unwrap();
     let output = run(&[s(&png), "--max-bytes", "1", "--json"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     let v = json(&output);
     assert_eq!(v["max_side"], 4096);
     assert_eq!(v["max_bytes"], 1);

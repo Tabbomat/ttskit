@@ -82,7 +82,7 @@ fn json(o: &Output) -> serde_json::Value {
 }
 
 #[test]
-fn dead_links_exit_2_and_name_the_object() {
+fn dead_links_exit_3_and_name_the_object() {
     let port = serve();
     let base = format!("http://127.0.0.1:{port}");
     let dir = tempfile::tempdir().unwrap();
@@ -95,7 +95,7 @@ fn dead_links_exit_2_and_name_the_object() {
         ],
     );
     let output = run(&save, &["--json", "--retries", "0"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     let report = json(&output);
     assert_eq!(report["summary"]["total"], 3);
     assert_eq!(report["summary"]["ok"], 1);
@@ -112,7 +112,7 @@ fn dead_links_exit_2_and_name_the_object() {
     assert_eq!(urls[2]["result"], "ok");
 
     let text = run(&save, &["--retries", "0"]);
-    assert_eq!(text.status.code(), Some(2));
+    assert_eq!(text.status.code(), Some(3));
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(
         text.contains(&format!("dead (HTTP 404): {base}/missing.png")),
@@ -138,7 +138,7 @@ fn verify_content_flags_html_pages() {
     let save = save_with(dir.path(), &[format!("http://127.0.0.1:{port}/page.png")]);
     assert_eq!(run(&save, &[]).status.code(), Some(0));
     let output = run(&save, &["--verify-content", "--json"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     assert_eq!(
         json(&output)["urls"][0]["detail"],
         "content type is text/html"
@@ -154,7 +154,7 @@ fn closed_port_is_unreachable() {
     let dir = tempfile::tempdir().unwrap();
     let save = save_with(dir.path(), &[format!("http://127.0.0.1:{port}/a.png")]);
     let output = run(&save, &["--json", "--retries", "0", "--timeout", "5"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     assert_eq!(json(&output)["urls"][0]["result"], "unreachable");
 }
 

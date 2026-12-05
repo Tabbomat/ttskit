@@ -165,7 +165,7 @@ ttskit save check-urls save.json --skip-host imgur.com
 - Timeouts, network errors, `429` and `5xx` are retried (`--retries`, default 3, with a growing pause). `--timeout` (default 10 s per request), `--concurrency` (default 16) and `--per-host` (default 4) tune the load; requests identify as `ttskit/<version>`.
 - `--verify-content` fetches the first 1 KiB of each file and counts a `2xx` answer as `dead` when it is an HTML page (by `Content-Type` or by its first bytes), since some hosts answer 200 with a placeholder page. It does not check that the file is a valid image or model.
 - The text output lists each dead or unreachable URL with the JSON path, nickname and GUID of every use, then redirects and a summary line. `--json` lists all URLs sorted, with `result`, `status`/`target`/`reason`, `labels` and `occurrences`.
-- Exit status: 0 when nothing is dead or unreachable, 2 when something is, 1 on errors.
+- Exit status: 0 when nothing is dead or unreachable, 3 when something is, 1 on errors.
 
 ## Save lint
 
@@ -182,7 +182,7 @@ ttskit save lint --list-rules                  # every rule with its default sev
 - Findings are grouped by the object they belong to (`Nickname (GUID)`; findings outside any object under `(save)`), each line giving severity, rule, JSON path and a message. A summary line counts the findings and says how many were hidden because they are below `--level`.
 - `--level info|warning|error` (default `warning`) sets the lowest severity that is shown and counted. `--json` prints `{save, level, summary: {error, warning, info}, findings: [{rule, severity, message, path, nickname, guid}]}`.
 - `--allow RULE` switches a rule off; `--warn RULE` and `--deny RULE` make it a warning or an error. All three repeat, apply after the config file, and an unknown rule id is an error.
-- Exit status: 0 when nothing at or above the level is found, 2 when something is, 1 on errors (unreadable save, invalid JSON, bad config, unknown rule id or level).
+- Exit status: 0 when nothing at or above the level is found, 3 when something is, 1 on errors (unreadable save, invalid JSON, bad config, unknown rule id or level).
 
 ### Configuration
 
@@ -243,7 +243,7 @@ ttskit save diff old.json new.json --json             # machine-readable
 - The global parts are compared too: global script, UI and script state, table, sky, lighting, hands, tab states and custom UI assets.
 - Numbers are compared as text, so `1.0` and `1` differ. `--tolerance EPSILON` makes transform numbers within EPSILON count as equal; it does not apply to other fields.
 - An object without a GUID, or with a GUID that occurs more than once in either save, is ambiguous. It is paired with the object at the same index in the same parent list; the rest is reported as added or removed. Such objects are flagged, and repeated GUIDs are listed.
-- Output is sorted and stable. Exit status: 0 when the saves are equal, 2 when they differ, 1 on errors (unreadable file, invalid JSON, bad tolerance). Repeated GUIDs alone do not make saves different.
+- Output is sorted and stable. Exit status: 0 when the saves are equal, 3 when they differ, 1 on errors (unreadable file, invalid JSON, bad tolerance). Repeated GUIDs alone do not make saves different.
 - To review script changes line by line, unpack both saves and use a file diff; this command answers "which objects changed".
 
 ## Asset backup
@@ -305,7 +305,7 @@ Behavior:
 - Cache file names: a cached file is named after its URL with every character that is not an ASCII letter or digit removed, case kept and the scheme included (`http` and `https` differ), followed by an extension. For example `http://i.imgur.com/0FCZSpL.jpg` is `httpiimgurcom0FCZSpLjpg.jpg`, and `http://cloud-3.steamusercontent.com/ugc/848217372548692243/051DB8C7.../` is `httpcloud3steamusercontentcomugc848217372548692243051DB8C7...`. The extension varies (`png`, `jpg`, `obj`, `unity3d`, `mp3`/`MP3`, `ogv`, `wav`, `pdf`, ...) and is ignored: a file matches when its name without the part after the last `.` equals that key. Only the subfolders listed above are searched, in that order (`Images Raw`, `Models Raw`, `Workshop`, `Translations` and others are ignored, and there is no recursion); if several files share a key, the first folder wins and, within a folder, the smallest file name. The command fails (exit 1) if the path is not a directory or has none of those subfolders. The rule was checked by hand against a real game cache (all of about 4,000 cached URLs matched, none was ambiguous); that check is manual and not part of the test suite. The longest cached name seen had 139 characters; whether the game shortens longer names is not verified, so no truncation is applied and such a URL may be reported as not in the cache.
 - Cache files are copied, never modified or moved, through the same hashing writer as downloads, then stored under `files/<sha256>.<type>`. `--max-size` applies (`larger than the size limit`), an empty file fails (`cache file is empty`) and so does a file that is an HTML page (`cached file is an HTML page`), since the game may have cached an error page. The type comes from the first bytes, then the URL, then the extension of the cache file (same fixed list), else `bin`. A cache file that cannot be read falls through to the network, or fails with `--offline`. The index is identical whichever source a file came from: `index.json` has no `source` field and stays stable.
 - With `--cache-dir` the plan has the extra line `N of them found in the cache` (how many of the URLs to download the cache has; `--dry-run` prints it too and only reads file names), with `--offline` also `M not in the cache (will fail)`, and the result line reads `downloaded X (C from the cache), failed Y (...)`. Without `--cache-dir` the output is as before.
-- Exit status: 0 when everything is downloaded or present, 2 when a URL failed (the others are still downloaded and indexed) or the index could not be written, 1 on errors (unreadable save, invalid `index.json`, unusable directory) and for invalid arguments such as a bad `--max-size`.
+- Exit status: 0 when everything is downloaded or present, 3 when a URL failed (the others are still downloaded and indexed) or the index could not be written, 1 on errors (unreadable save, invalid `index.json`, unusable directory), 2 for invalid arguments such as a bad `--max-size`.
 
 ## Rewriting asset URLs
 
@@ -418,7 +418,7 @@ modified unless you asked for `--in-place`.
 - A URL that cannot be downloaded (dead link, timeout, too large, an HTML page)
   is listed as `failed: <url>: <reason>` and stays unchanged in the save; the
   rest is still moved. Exit status 0 when everything selected was moved or there
-  was nothing to do, 2 when a download failed, 1 on errors (including a failed
+  was nothing to do, 3 when a download failed, 1 on errors (including a failed
   upload; the previous index is then in the backup the message names).
 - There is no `--json` output.
 
@@ -622,7 +622,7 @@ Compare ./assets with cloud folder Decks:
 - The folder may not exist in the cloud yet; then every file is `new`.
 - `--json` lists every file with its state, local size and SHA1, cloud name
   and URL, plus the counts.
-- Exit code: 0 when everything is identical, 2 when anything differs, 1 on
+- Exit code: 0 when everything is identical, 3 when anything differs, 1 on
   errors.
 
 ### Project config and sync plan
@@ -957,7 +957,7 @@ its size, format and alpha flag, then findings with a stable rule id:
 - `alpha-opaque`: an alpha channel in which every pixel is fully opaque;
   `image optimize` removes it losslessly.
 
-Exit status: 0 without findings, 2 with findings, 1 if a file could not be
+Exit status: 0 without findings, 3 with findings, 1 if a file could not be
 read. `--json` prints one object with `max_side`, `max_bytes`, `images` (each
 with `findings`) and `errors`. Where the limits come from is in
 [docs/image-formats.md](docs/image-formats.md).
