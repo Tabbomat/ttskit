@@ -414,6 +414,28 @@ Global adds a top-level `VisualUI` to the save:
 - `ttskit save unpack` keeps `VisualUI` inside `save.json`; the round trip is
   byte for byte.
 
+### Compared with the legacy XML UI
+
+Tested with the `counter` template next to an equivalent XML panel on the
+same Global script, both buttons calling the same Lua functions:
+
+| | Legacy XML UI | Visual UI |
+| --- | --- | --- |
+| In the save | `XmlUI`: one XML string (Global top-level, or per object) | `VisualUI`: a JSON document (flat node map) plus `Placement` |
+| Look | Unity UI as declared: plain panel, default font, explicit colours | Built from the game's own components (`tts.window`, `tts.button`, ...): the same translucent window frame and fonts as the game's menus (probably also the player's theme colours; not tested) |
+| Text | Literal | Can be a localization key with `localize: true` (the template's title is `ui.objects.digital.counter.name`, shown as "Counter") |
+| Lua API | `UI.setXml`, `UI.setValue`, `UI.setAttribute`, ... | `VisualUI.setDocument(json, options)`, `VisualUI.setProperty(id, name, value)` (per player with `{player_color = ...}`), `VisualUI.setItems` for lists |
+| Callbacks | `onClick="fn"`; `fn(player, value, id)` | `events.activate.callback = "fn"`; `fn(player, event)` with `event.id`, `event.value`, `event.key` (row in a list) |
+| CLI | `ui list` / `ui activate` see the controls (`xml:0.10.0.2.1`, with `id` and text) | Not in `ui list` and not in `menu inspect`; click it by screen coordinates with `input sequence` |
+| Runtime changes | Not saved: the save keeps the XML as stored | Not saved: the document keeps its declared values (`"text": "0"` after counting to 2) |
+
+Both can exist on the same script at once; `ui.authoring.detach` removes the
+Visual UI and leaves `XmlUI` and the Lua script alone. Runtime state (the
+counter's value) has to be kept with `onSave` and restored in `onLoad`, as
+before. A mod that builds its XML from Lua in `onLoad` (`UI.setXml`)
+replaces whatever `XmlUI` the save holds, so `scripts set` with a `ui`
+value has no visible effect on such a mod.
+
 ## Last verified
 
 With the 2.0 public beta 2 (game v20.0.2), CLI 1.1.0, protocol 1,
