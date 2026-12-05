@@ -109,8 +109,11 @@ What was observed:
   `manifest.lua`; those are registered in the bundle as well. A file only
   reached through `pcall(require, "...")` counts as unreached. When every
   file is required, `Files` is absent or nearly empty.
-- `Hash` guards the format. Its algorithm is unknown (it is not the MD5 of
-  `LuaScript`, of the root source or of `Files`). If `LuaScript` is changed
+- `Hash` guards the format. It is the first 16 bytes of the SHA-256 of
+  `LuaScript` (its UTF-8 text exactly as stored, line endings included),
+  as 32 lowercase hex digits. `Files` is not part of it. Checked on
+  every Default-format script in the saves at hand and on new ones made
+  through a Project Folder (beta 2, v20.0.2). If `LuaScript` is changed
   outside the Script window and `Hash` no longer matches, the game prints on
   load: "*name*'s script was changed outside the Script window (by the VS
   Code extension, setLuaScript, or a version of the game without script
@@ -118,15 +121,34 @@ What was observed:
   Script window to use Lua's own require." The script still runs: legacy
   `require` finds the modules under the names the bundle registers. A
   `scripts set` from the CLI has the same effect.
+- A script written outside the game runs with Default semantics (a circular
+  `require` is an error: `loop or previous error loading module 'lib.a'`)
+  when all three hold, for Global and for objects alike:
+  - `LuaProject.Format` is `"Default"`,
+  - `Hash` matches `LuaScript`,
+  - the first line of `LuaScript` starts with `-- Bundled by luabundle`.
+    The version in it does not matter (`1.7.0` works too). A bundle with any
+    other first line, such as `-- Bundled by ttskit`, runs with legacy
+    semantics, silently: no message in chat.
+
+  What does not matter: the rest of the prelude (ttskit's own prelude works
+  under the luabundle header), `(nil)` or `(require)` as `superRequire`,
+  the order of the modules (`__root` first or last), and CRLF line endings.
+  A plain table save writes such a script and its `LuaProject` back
+  unchanged.
+- Quirk: loading a save whose Global has an empty `LuaScript` and no
+  `LuaProject` kept the previous table's Global `LuaProject` (with its
+  `Hash`), and the next save wrote it next to the game's template script.
 - After an outside edit, the game treats `LuaScript` as the truth: a plain
   table save writes all three fields back unchanged, and a Project Folder
   export writes module files from the bundle, not from the stale `Files`.
 - Legacy scripts have no `LuaProject`. A Global that was never converted
   has none, even after saves from a Project Folder.
 
-For ttskit this means: editing a Default-format script with ttskit (or
-any tool) works, but demotes it to legacy `require` until it is converted
-again in the Script window. See
+For ttskit this means: a tool that edits a Default-format script keeps it in
+the Default format only if it writes the new `Hash` as well; otherwise the
+script is demoted to legacy `require` until it is converted again in the
+Script window. See
 [issue #56](https://github.com/Tabbomat/ttskit/issues/56) for writing the
 Default format from `ttskit save pack`.
 
