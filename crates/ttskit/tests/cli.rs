@@ -966,29 +966,14 @@ fn watch_once_fails_on_a_missing_directory() {
 
 // ---- mcp ----
 
-fn closed_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 #[test]
 fn mcp_serves_on_stdio_and_exits_zero_when_stdin_closes() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let game = closed_port().to_string();
-    let editor = closed_port().to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ttskit"))
-        .args([
-            "mcp",
-            "--game-port",
-            &game,
-            "--editor-port",
-            &editor,
-            "--timeout",
-            "1",
-        ])
+        .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1034,18 +1019,8 @@ fn mcp_serves_on_stdio_and_exits_zero_when_stdin_closes() {
     send(serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     assert_eq!(
         response(2)["result"]["tools"].as_array().unwrap().len(),
-        13 + 10 * usize::from(cfg!(feature = "steam")) + 3 * usize::from(cfg!(feature = "image"))
+        7 + 10 * usize::from(cfg!(feature = "steam")) + 3 * usize::from(cfg!(feature = "image"))
     );
-    send(serde_json::json!({
-        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": {"name": "get_status", "arguments": {}}
-    }));
-    let result = response(3)["result"].clone();
-    let text = result["content"][0]["text"].as_str().unwrap();
-    let status: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(status["gameReachable"], false);
-    assert_eq!(status["editorAvailable"], true);
-    assert!(status["error"].is_string());
 
     drop(stdin);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1073,70 +1048,16 @@ fn mcp_with_a_missing_root_fails() {
 }
 
 #[test]
-fn mcp_starts_without_the_editor_when_the_port_is_in_use() {
-    // Something accepts connections on the port: the editor tools are
-    // unavailable, but the server runs (and ends when stdin is closed).
-    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = held.local_addr().unwrap().port().to_string();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ttskit"))
-        .args(["mcp", "--editor-port", &port])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    use std::io::Write;
-    let requests = [
-        serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {},
-                "clientInfo": {"name": "test-client", "version": "0"}
-            }
-        }),
-        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        serde_json::json!({
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "get_status", "arguments": {}}
-        }),
-    ];
-    for request in requests {
-        writeln!(stdin, "{request}").unwrap();
+fn mcp_rejects_the_removed_game_connection_flags() {
+    for flag in [
+        "--console-buffer",
+        "--game-port",
+        "--editor-port",
+        "--timeout",
+    ] {
+        let output = ttskit(&["mcp", flag, "1"]);
+        assert_eq!(output.status.code(), Some(2), "{flag}");
     }
-    stdin.flush().unwrap();
-    // The server answers what it has read, then ends at the end of input.
-    drop(stdin);
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{:?} {} {}",
-        output.status,
-        stderr(&output),
-        stdout(&output)
-    );
-    assert!(
-        stderr(&output).contains("already in use"),
-        "{}",
-        stderr(&output)
-    );
-    let out = stdout(&output);
-    let status_line = out
-        .lines()
-        .find(|l| l.contains("\"id\":2"))
-        .unwrap_or_else(|| panic!("no status in {out:?}"));
-    let response: serde_json::Value = serde_json::from_str(status_line).unwrap();
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    let status: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(status["editorAvailable"], false);
-}
-
-#[test]
-fn mcp_console_buffer_must_be_at_least_one() {
-    let output = ttskit(&["mcp", "--console-buffer", "0"]);
-    assert_eq!(output.status.code(), Some(2));
 }
 
 #[cfg(not(feature = "image"))]

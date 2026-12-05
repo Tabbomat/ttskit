@@ -55,13 +55,10 @@ enum Command {
         #[command(subcommand)]
         command: EditorCommand,
     },
-    /// Run a Model Context Protocol server on stdio that exposes the editor API to AI assistants (unofficial)
+    /// Run a Model Context Protocol server on stdio that exposes the save, image and cloud tools to AI assistants (unofficial)
     ///
-    /// Stdout is reserved for the protocol; diagnostics go to stderr. The
-    /// server holds the editor port for its whole life and buffers what the
-    /// game sends. If the port is in use the server still starts: the editor
-    /// tools then fail with the reason and only the save tools work. Exits when
-    /// stdin closes.
+    /// Stdout is reserved for the protocol; diagnostics go to stderr. Exits
+    /// when stdin closes.
     Mcp(McpCli),
     /// Push scripts and UI to the running game whenever the unpacked tree changes
     ///
@@ -92,11 +89,6 @@ struct McpCli {
     /// Project directory; every path an MCP tool reads must be inside it (default: the current directory)
     #[arg(long, value_name = "DIR")]
     root: Option<PathBuf>,
-    /// Keep at most this many events (print, error, custom, saved, loaded) for get_console; the buffer also holds at most 4 MiB of text
-    #[arg(long, value_name = "EVENTS", default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..))]
-    console_buffer: u32,
-    #[command(flatten)]
-    ports: EditorPorts,
 }
 
 #[derive(clap::Args)]
@@ -1497,11 +1489,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
             out.flush().map_err(|e| e.to_string())?;
             Ok(())
         }
-        Command::Mcp(McpCli {
-            root,
-            console_buffer,
-            ports,
-        }) => mcp::run(root.as_deref(), ports.endpoints(), console_buffer as usize),
+        Command::Mcp(McpCli { root }) => Ok(mcp::run(root.as_deref())?),
         Command::Watch(WatchCli {
             dir,
             include,

@@ -95,7 +95,7 @@ pub(super) struct ManifestShowArgs {
     manifest: Option<String>,
 }
 
-/// Run blocking work off the async threads, so that the editor hub stays
+/// Run blocking work off the async threads, so that the server stays
 /// responsive, and turn its outcome into a tool result.
 pub(super) async fn run<F>(work: F) -> CallToolResult
 where

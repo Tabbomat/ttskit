@@ -3,7 +3,7 @@
 //! backend comes from a [`BackendFactory`], so tests use an in-memory cloud
 //! and builds without Steam support do not list these tools at all.
 //!
-//! Every use of a backend goes through [`super::EditorServer::with_cloud`]:
+//! Every use of a backend goes through [`super::McpServer::with_cloud`]:
 //! one lock across the whole call (Steam must not be initialised twice at the
 //! same time) and `spawn_blocking`. The factory is called on the blocking
 //! thread that then uses the backend, since the Steam backend is not `Send`.
