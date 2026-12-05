@@ -28,6 +28,7 @@ MySave/
   script.lua                    global LuaScript
   ui.xml                        global XmlUI
   state.json                    global LuaScriptState (or state.txt)
+  modules/                      private Lua modules of the global script (optional)
   notebook/
     0.Rules.txt                 TabStates["0"].body
     1.Setup.txt
@@ -37,6 +38,8 @@ MySave/
       object.json
       script.lua
       ui.xml
+      modules/                  private Lua modules of this object (optional)
+        lib/colors/hex.lua
     Outer bag.bag001/
       object.json
       contents/
@@ -393,10 +396,39 @@ Shared Lua and XML modules live in their own directories and are inlined by
 `ttskit save pack DIR -o FILE --include LIB_DIR [--include LIB_DIR2 ...] [--lua-format default|legacy]`
 
 Without `--include`, scripts and UI are packed exactly as they are (a
-`require` stays a `require`). With it, every `script.lua` and `ui.xml` is
+`require` stays a `require`), except for scripts with a `modules/`
+directory (below). With it, every `script.lua` and `ui.xml` is
 bundled: the global ones and those of every object at any depth. Inline
 scripts written directly in `object.json` are not bundled. Include
 directories are searched in the order given; the first match wins.
+
+### `modules/`
+
+The root and every object directory may hold a `modules/` directory with
+Lua modules private to that `script.lua`. Such a script is bundled even
+without `--include`, in the `--lua-format` given:
+
+- `require` searches that `modules/` first, then the include directories.
+  Sibling, parent and child objects do not see it. `ui.xml` does not use it.
+- Every `.lua` and `.ttslua` file under `modules/` (at any depth, hidden
+  entries skipped) is registered, even if no `require` reaches it. Its name
+  is its path relative to `modules/` without extension: dotted in `default`
+  (`lib/colors/hex.lua` is `lib.colors.hex`), with `/` in `legacy`. A
+  `.lua` file wins over a `.ttslua` file of the same name.
+- Modules required by the script come first, then the others in path order;
+  their own requires are followed as usual.
+- `default`: the modules of `modules/` that no `require` of the script
+  reaches (directly or through other modules) are listed in
+  `LuaProject.Files`, in that order: the path without extension
+  (`lib/manifest`) mapped to the file text as written (LF, requires not
+  rewritten). Their bundled bodies are rewritten as usual.
+- `default`: a directory or file name with a `.` before the extension
+  (`modules/my.lib/x.lua`, `modules/a.b.lua`) has no dotted module name and
+  is an error. `legacy` accepts it.
+- A `modules/` without Lua files next to a script with no `require` changes
+  nothing.
+- A `modules/` next to an inline `LuaScript`, with no `LuaScript`, or next
+  to an already bundled `script.lua` is ignored with a warning.
 
 ### Lua
 
@@ -456,7 +488,8 @@ game's script editor uses it; see
 
 - A script bundled in the `default` format gets
   `"LuaProject": {"Format": "Default", "Hash": "..."}`, replacing any older
-  value (including `Files`). `Hash` is the first 16 bytes of the SHA-256 of
+  value (including `Files`), plus `Files` for the unreached modules of its
+  [`modules/`](#modules). `Hash` is the first 16 bytes of the SHA-256 of
   the final `LuaScript` text (line endings and resolved asset URLs
   included), in lowercase hex.
 - A script bundled in the `legacy` format loses its `LuaProject`.

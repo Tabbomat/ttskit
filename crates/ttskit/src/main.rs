@@ -992,8 +992,8 @@ struct SavePackCli {
     /// (Name.xml) from this directory; repeatable, searched in order
     #[arg(long, value_name = "LIB_DIR")]
     include: Vec<PathBuf>,
-    /// Script format of bundles written by --include: default (the game's
-    /// Default format: Lua's own require, dotted module names) or legacy
+    /// Script format of bundles written by --include or a modules/
+    /// directory: default (the game's Default format: Lua's own require, dotted module names) or legacy
     /// (the luabundle registry of the VS Code plugin)
     #[arg(long, value_enum, value_name = "FORMAT", default_value = "default")]
     lua_format: LuaFormatArg,

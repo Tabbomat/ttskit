@@ -13,7 +13,7 @@
 //!
 //! All text handled here uses LF; the caller converts the result.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{LuaFormat, PackError};
@@ -339,6 +339,9 @@ fn rewrite_requires(src: &str) -> String {
 struct Module {
     name: String,
     body: String,
+    /// The canonical file and its text (LF, requires as written); `None`
+    /// for an alias.
+    file: Option<(PathBuf, String)>,
 }
 
 struct LuaBundle<'a> {
@@ -386,48 +389,182 @@ impl LuaBundle<'_> {
                 self.modules.push(Module {
                     body: format!("return require(\"{}\")", escape(&existing)),
                     name: key,
+                    file: None,
                 });
                 continue;
             }
-            let text = read_utf8(&file)?;
-            self.by_file.insert(canonical, key.clone());
-            self.registered.insert(key.clone());
-            let body = match self.format {
-                LuaFormat::Default => rewrite_requires(&text),
-                LuaFormat::Legacy => text.clone(),
-            };
-            // Registered before its own requires are followed, so cycles end.
-            self.modules.push(Module { name: key, body });
-            self.add(&text, &file)?;
+            self.register_file(key, &file, canonical)?;
         }
         Ok(())
     }
+
+    /// Registers the module `file` under `key`, then follows its requires.
+    fn register_file(
+        &mut self,
+        key: String,
+        file: &Path,
+        canonical: PathBuf,
+    ) -> Result<(), PackError> {
+        let text = read_utf8(file)?;
+        self.by_file.insert(canonical.clone(), key.clone());
+        self.registered.insert(key.clone());
+        let body = match self.format {
+            LuaFormat::Default => rewrite_requires(&text),
+            LuaFormat::Legacy => text.clone(),
+        };
+        // Registered before its own requires are followed, so cycles end.
+        self.modules.push(Module {
+            name: key,
+            body,
+            file: Some((canonical, text.clone())),
+        });
+        self.add(&text, file)
+    }
+}
+
+/// A Lua file in an object's `modules/` directory.
+struct LocalModule {
+    /// The path relative to `modules/`, without extension, `/`-separated.
+    rel: String,
+    file: PathBuf,
+}
+
+/// Every `.lua` and `.ttslua` file under `modules`, in sorted path order;
+/// `x.lua` wins over `x.ttslua`. Hidden entries are skipped. In the Default
+/// format, a path segment with a `.` is an error.
+fn local_modules(modules: &Path, format: LuaFormat) -> Result<Vec<LocalModule>, PackError> {
+    fn walk(
+        dir: &Path,
+        parts: &mut Vec<String>,
+        out: &mut BTreeMap<Vec<String>, PathBuf>,
+    ) -> Result<(), PackError> {
+        let io_err = |source| PackError::Io {
+            path: dir.to_owned(),
+            source,
+        };
+        for entry in std::fs::read_dir(dir).map_err(io_err)? {
+            let path = entry.map_err(io_err)?.path();
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                parts.push(name);
+                walk(&path, parts, out)?;
+                parts.pop();
+                continue;
+            }
+            let Some((stem, ext)) = name.rsplit_once('.') else {
+                continue;
+            };
+            if stem.is_empty() || (ext != "lua" && ext != "ttslua") {
+                continue;
+            }
+            let mut key = parts.clone();
+            key.push(stem.to_owned());
+            if ext == "lua" || !out.contains_key(&key) {
+                out.insert(key, path);
+            }
+        }
+        Ok(())
+    }
+    let mut found = BTreeMap::new();
+    walk(modules, &mut Vec::new(), &mut found)?;
+    let mut out = Vec::with_capacity(found.len());
+    for (parts, file) in found {
+        if format == LuaFormat::Default && parts.iter().any(|p| p.contains('.')) {
+            return Err(err(
+                &file,
+                "a module in modules/ cannot have a `.` in its directory or file name \
+                 (apart from the extension) in the default Lua format: its dotted module \
+                 name would be ambiguous; rename it or use --lua-format legacy"
+                    .to_owned(),
+            ));
+        }
+        out.push(LocalModule {
+            rel: parts.join("/"),
+            file,
+        });
+    }
+    Ok(out)
 }
 
 fn escape(name: &str) -> String {
     name.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// The result of [`bundle_lua`].
+pub struct LuaBundled {
+    /// The bundled script (LF).
+    pub text: String,
+    /// The modules of the object's `modules/` directory that no `require`
+    /// of the script reaches: path relative to `modules/` without extension
+    /// (`/`-separated) and source text (LF, requires as written), in the
+    /// order they were registered.
+    pub files: Vec<(String, String)>,
+}
+
+/// True when `script` is already a bundle and is never bundled again.
+pub fn is_bundled(script: &str) -> bool {
+    script.contains(BUNDLE_MARKER)
+}
+
 /// Bundles `main` (the script in `origin`) with the modules it requires, in
-/// `format`. Returns `None` when `main` requires nothing or is already
-/// bundled: it is then used unchanged.
+/// `format`. Modules are searched in `modules` (the object's private module
+/// directory) first, then in `includes`; every Lua file in `modules` is
+/// registered, whether it is required or not. Returns `None` when the bundle
+/// would hold no module or `main` is already bundled: it is then used
+/// unchanged.
 pub fn bundle_lua(
     main: &str,
     origin: &Path,
-    dirs: &[PathBuf],
+    modules: Option<&Path>,
+    includes: &[PathBuf],
     format: LuaFormat,
-) -> Result<Option<String>, PackError> {
-    if main.contains(BUNDLE_MARKER) {
+) -> Result<Option<LuaBundled>, PackError> {
+    if is_bundled(main) {
         return Ok(None);
     }
+    let local = match modules {
+        Some(dir) => local_modules(dir, format)?,
+        None => Vec::new(),
+    };
+    let dirs: Vec<PathBuf> = modules
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(includes.iter().cloned())
+        .collect();
     let mut bundle = LuaBundle {
-        dirs,
+        dirs: &dirs,
         format,
         modules: Vec::new(),
         by_file: HashMap::new(),
         registered: HashSet::new(),
     };
     bundle.add(main, origin)?;
+    let reached = bundle.modules.len();
+    // Canonical file -> path relative to `modules/`.
+    let mut local_rel: HashMap<PathBuf, String> = HashMap::new();
+    for module in &local {
+        let canonical = std::fs::canonicalize(&module.file).unwrap_or_else(|_| module.file.clone());
+        local_rel.insert(canonical.clone(), module.rel.clone());
+        if bundle.by_file.contains_key(&canonical) {
+            continue;
+        }
+        let key = match format {
+            LuaFormat::Default => module.rel.replace('/', "."),
+            LuaFormat::Legacy => module.rel.clone(),
+        };
+        if bundle.registered.contains(&key) {
+            return Err(err(
+                &module.file,
+                format!("module name \"{key}\" is already used by another file"),
+            ));
+        }
+        bundle.register_file(key, &module.file, canonical)?;
+    }
     if bundle.modules.is_empty() {
         return Ok(None);
     }
@@ -444,7 +581,14 @@ pub fn bundle_lua(
     }
     register(&mut out, "__root", &root);
     out.push_str("return __bundle_require(\"__root\")\n");
-    Ok(Some(out))
+    let files = bundle.modules[reached..]
+        .iter()
+        .filter_map(|m| {
+            let (canonical, source) = m.file.as_ref()?;
+            Some((local_rel.get(canonical)?.clone(), source.clone()))
+        })
+        .collect();
+    Ok(Some(LuaBundled { text: out, files }))
 }
 
 fn register(out: &mut String, name: &str, body: &str) {

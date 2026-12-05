@@ -111,7 +111,8 @@ pub struct PackOptions {
     /// Resolve placeholders of stale entries too (with a warning) instead of
     /// failing.
     pub allow_stale: bool,
-    /// The script format of bundled scripts (only used with `includes`).
+    /// The script format of bundled scripts (with `includes` or a
+    /// `modules/` directory).
     pub lua_format: LuaFormat,
 }
 
@@ -186,7 +187,8 @@ pub fn pack(dir: &Path, options: &PackOptions) -> Result<Packed, PackError> {
         meta: Meta::default(),
         warnings: Vec::new(),
         objects: 0,
-        bundled: false,
+        bundled: None,
+        lua_from_file: false,
     };
     packer.read_meta()?;
     let mut root = Value::Object(packer.object("", "save.json", true)?);
@@ -316,8 +318,9 @@ fn refresh_hashes(value: &mut Value) {
 }
 
 /// Sets `LuaProject` for a script this run bundled: `Format: "Default"` with
-/// the hash (replacing an older value) or, for legacy, no `LuaProject`.
-fn set_lua_project(map: &mut Map<String, Value>, format: LuaFormat) {
+/// the hash and the `files` of `modules/` no require reaches (replacing an
+/// older value) or, for legacy, no `LuaProject`.
+fn set_lua_project(map: &mut Map<String, Value>, format: LuaFormat, files: Vec<(String, String)>) {
     match format {
         LuaFormat::Legacy => {
             map.shift_remove("LuaProject");
@@ -330,6 +333,13 @@ fn set_lua_project(map: &mut Map<String, Value>, format: LuaFormat) {
             let mut project = Map::new();
             project.insert("Format".to_owned(), Value::String("Default".to_owned()));
             project.insert("Hash".to_owned(), Value::String(hash));
+            if !files.is_empty() {
+                let files: Map<String, Value> = files
+                    .into_iter()
+                    .map(|(path, text)| (path, Value::String(text)))
+                    .collect();
+                project.insert("Files".to_owned(), Value::Object(files));
+            }
             let project = Value::Object(project);
             if let Some(old) = map.get_mut("LuaProject") {
                 *old = project;
@@ -366,8 +376,12 @@ struct Packer {
     meta: Meta,
     warnings: Vec<String>,
     objects: usize,
-    /// The last Lua script read by [`Packer::read_script`] was bundled.
-    bundled: bool,
+    /// The last Lua script read by [`Packer::read_script`] was bundled: the
+    /// unreached modules of its `modules/` directory (see
+    /// [`bundle::LuaBundled::files`]).
+    bundled: Option<Vec<(String, String)>>,
+    /// The last Lua script was read from `script.lua`.
+    lua_from_file: bool,
 }
 
 /// How a field of `save.json` / `object.json` relates to its file or directory.
@@ -481,14 +495,19 @@ impl Packer {
         String::from_utf8(eol::convert(text, style)).expect("converting line breaks keeps UTF-8")
     }
 
-    /// Reads a script or UI file; with include directories, inlines the
-    /// modules it requires.
-    /// Sets `bundled` for Lua scripts.
+    /// Reads a script or UI file; with include directories (and, for Lua,
+    /// a `modules/` directory next to it), inlines the modules it requires.
+    /// Sets `bundled` and `lua_from_file` for Lua scripts.
     fn read_script(&mut self, rel: &str, xml: bool) -> Result<String, PackError> {
-        if !xml {
-            self.bundled = false;
-        }
-        if self.options.includes.is_empty() {
+        let modules = if xml {
+            None
+        } else {
+            self.bundled = None;
+            self.lua_from_file = true;
+            let dir = &rel[..rel.rfind('/').map_or(0, |i| i + 1)];
+            Some(self.disk(&format!("{dir}modules"))).filter(|p| p.is_dir())
+        };
+        if self.options.includes.is_empty() && modules.is_none() {
             return self.read_text(rel);
         }
         let text = self.read_utf8(rel)?;
@@ -497,11 +516,17 @@ impl Packer {
         let bundled = if xml {
             bundle::bundle_xml(&lf, &origin, &self.options.includes)?
         } else {
+            if modules.is_some() && bundle::is_bundled(&lf) {
+                let dir = &rel[..rel.rfind('/').map_or(0, |i| i + 1)];
+                self.warnings
+                    .push(format!("ignored {dir}modules: {rel} is already bundled"));
+            }
             let format = self.options.lua_format;
-            match bundle::bundle_lua(&lf, &origin, &self.options.includes, format)? {
+            let includes = &self.options.includes;
+            match bundle::bundle_lua(&lf, &origin, modules.as_deref(), includes, format)? {
                 Some(bundled) => {
-                    self.bundled = true;
-                    bundled
+                    self.bundled = Some(bundled.files);
+                    bundled.text
                 }
                 None => lf,
             }
@@ -687,7 +712,8 @@ impl Packer {
         dir: &str,
         json: &str,
     ) -> Result<(), PackError> {
-        self.bundled = false;
+        self.bundled = None;
+        self.lua_from_file = false;
         for (key, file, xml) in [
             ("LuaScript", "script.lua", false),
             ("XmlUI", "ui.xml", true),
@@ -724,8 +750,14 @@ impl Packer {
         )?;
         // Placed after `LuaScriptState` when it is new; its `Hash` is set
         // again by `refresh_hashes` once the assets are resolved.
-        if std::mem::take(&mut self.bundled) {
-            set_lua_project(map, self.options.lua_format);
+        if let Some(files) = self.bundled.take() {
+            set_lua_project(map, self.options.lua_format, files);
+        }
+        if !std::mem::take(&mut self.lua_from_file) && self.disk(&format!("{dir}modules")).is_dir()
+        {
+            self.warnings.push(format!(
+                "ignored {dir}modules: the script is not read from {dir}script.lua"
+            ));
         }
         Ok(())
     }
@@ -748,6 +780,9 @@ impl Packer {
         self.objects += usize::from(!root);
         self.text_fields(&mut map, dir, &json)?;
         let mut known = vec![json_name, "script.lua", "ui.xml", "state.json", "state.txt"];
+        if self.disk(&format!("{dir}modules")).is_dir() {
+            known.push("modules");
+        }
         if root {
             self.notebook(&mut map)?;
             self.list_field(&mut map, dir, "ObjectStates", "objects", &json)?;
