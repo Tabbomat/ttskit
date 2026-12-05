@@ -1,10 +1,12 @@
 //! Inlining of shared Lua modules and XML includes (`--include`).
 //!
 //! Lua: `require("Name")` calls are collected from a script, the modules are
-//! found in the include directories and everything is wrapped in the bundle
-//! format of the Tabletop Simulator editor plugins (`__bundle_register`),
-//! which has real `require` semantics at runtime: modules run once, their
-//! result is cached and cycles are safe.
+//! found in the include directories and everything is wrapped in a
+//! luabundle-style bundle (`__bundle_register`). In the legacy format (the
+//! registry of the editor plugins) modules run once, their result is cached
+//! and cycles are safe. In the Default format of the game's script editor,
+//! modules are registered under dotted names, every literal `require` is
+//! rewritten to that name and the game's own `require` semantics apply.
 //!
 //! XML: `<Include src="Name"/>` is replaced by the content of `Name.xml`,
 //! recursively.
@@ -14,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::PackError;
+use super::{LuaFormat, PackError};
 
 /// A script that contains this marker is already bundled and left alone.
 const BUNDLE_MARKER: &str = "__bundle_register";
@@ -63,6 +65,10 @@ local __bundle_require, __bundle_loaded, __bundle_register, __bundle_modules = (
 	return require, loaded, register, modules
 end)(require)
 "#;
+
+/// The first lines of a Default-format bundle. The game applies Default
+/// semantics only when the first line starts with `-- Bundled by luabundle`.
+const DEFAULT_HEADER: &str = "-- Bundled by luabundle {\"version\":\"1.6.0\"}\n-- Written by ttskit in the Default script format\n";
 
 const MODULE_ARGS: &str = "require, _LOADED, __bundle_register, __bundle_modules";
 
@@ -135,8 +141,27 @@ fn searched(dirs: &[PathBuf]) -> String {
 /// non-literal argument, `x.require(...)` and `x:require(...)` are not
 /// requires of a module file and are ignored.
 pub fn find_requires(src: &str) -> Vec<String> {
-    let b = src.as_bytes();
     let mut found: Vec<String> = Vec::new();
+    for at in scan_requires(src) {
+        if !found.contains(&at.name) {
+            found.push(at.name);
+        }
+    }
+    found
+}
+
+/// A literal `require` argument found by [`scan_requires`].
+struct RequireAt {
+    name: String,
+    /// The byte range of the string literal token (quotes or brackets
+    /// included).
+    literal: std::ops::Range<usize>,
+}
+
+/// Every `require("literal")` call in `src`, in order, with duplicates.
+fn scan_requires(src: &str) -> Vec<RequireAt> {
+    let b = src.as_bytes();
+    let mut found: Vec<RequireAt> = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
@@ -160,11 +185,9 @@ pub fn find_requires(src: &str) -> Vec<String> {
             }
             if &src[start..i] == "require"
                 && !is_member_access(b, start)
-                && let Some((name, end)) = require_arg(src, i)
+                && let Some((name, literal, end)) = require_arg(src, i)
             {
-                if !found.contains(&name) {
-                    found.push(name);
-                }
+                found.push(RequireAt { name, literal });
                 i = end;
             }
         } else {
@@ -252,8 +275,9 @@ fn skip_space(b: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// The literal argument of a `require` call whose name ends at `i`.
-fn require_arg(src: &str, i: usize) -> Option<(String, usize)> {
+/// The literal argument of a `require` call whose name ends at `i`: its
+/// value, the range of the literal token and the index after the call.
+fn require_arg(src: &str, i: usize) -> Option<(String, std::ops::Range<usize>, usize)> {
     let b = src.as_bytes();
     let mut j = skip_space(b, i);
     let paren = b.get(j) == Some(&b'(');
@@ -273,6 +297,7 @@ fn require_arg(src: &str, i: usize) -> Option<(String, usize)> {
         }
         _ => return None,
     };
+    let literal = j..end;
     if paren {
         end = skip_space(b, end);
         if b.get(end) != Some(&b')') {
@@ -280,7 +305,35 @@ fn require_arg(src: &str, i: usize) -> Option<(String, usize)> {
         }
         end += 1;
     }
-    Some((name, end))
+    Some((name, literal, end))
+}
+
+/// The name a module is registered under in the Default format: the path
+/// segments joined with dots. `None` for names [`segments`] rejects.
+fn dotted(name: &str) -> Option<String> {
+    segments(name, true).map(|parts| parts.join("."))
+}
+
+/// Rewrites every literal `require` in `src` whose name is not already its
+/// dotted name: only the literal token changes, to `"dotted.name"`.
+fn rewrite_requires(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut last = 0;
+    for at in scan_requires(src) {
+        let Some(name) = dotted(&at.name) else {
+            continue;
+        };
+        if name == at.name {
+            continue;
+        }
+        out.push_str(&src[last..at.literal.start]);
+        out.push('"');
+        out.push_str(&escape(&name));
+        out.push('"');
+        last = at.literal.end;
+    }
+    out.push_str(&src[last..]);
+    out
 }
 
 struct Module {
@@ -290,6 +343,7 @@ struct Module {
 
 struct LuaBundle<'a> {
     dirs: &'a [PathBuf],
+    format: LuaFormat,
     modules: Vec<Module>,
     /// Canonical file -> name it is registered under.
     by_file: HashMap<PathBuf, String>,
@@ -315,26 +369,35 @@ impl LuaBundle<'_> {
                     format!("module name \"{name}\" is not a valid relative module name"),
                 )
             })?;
+            // Default: `a/b` and `a.b` are one module, `a.b`.
+            let key = match self.format {
+                LuaFormat::Default => parts.join("."),
+                LuaFormat::Legacy => name.clone(),
+            };
+            if self.registered.contains(&key) {
+                continue;
+            }
             let file = find(self.dirs, &parts, &[".lua", ".ttslua"]).ok_or_else(missing)?;
             let canonical = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
             if let Some(existing) = self.by_file.get(&canonical).cloned() {
-                // The same file under another spelling (`a.b` and `a/b`).
-                if self.registered.insert(name.clone()) {
-                    self.modules.push(Module {
-                        body: format!("return require(\"{}\")", escape(&existing)),
-                        name,
-                    });
-                }
+                // The same file under another name (legacy: `a.b` and `a/b`;
+                // both formats: a file reached through a symlink).
+                self.registered.insert(key.clone());
+                self.modules.push(Module {
+                    body: format!("return require(\"{}\")", escape(&existing)),
+                    name: key,
+                });
                 continue;
             }
             let text = read_utf8(&file)?;
-            self.by_file.insert(canonical, name.clone());
-            self.registered.insert(name.clone());
+            self.by_file.insert(canonical, key.clone());
+            self.registered.insert(key.clone());
+            let body = match self.format {
+                LuaFormat::Default => rewrite_requires(&text),
+                LuaFormat::Legacy => text.clone(),
+            };
             // Registered before its own requires are followed, so cycles end.
-            self.modules.push(Module {
-                name,
-                body: text.clone(),
-            });
+            self.modules.push(Module { name: key, body });
             self.add(&text, &file)?;
         }
         Ok(())
@@ -345,29 +408,43 @@ fn escape(name: &str) -> String {
     name.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Bundles `main` (the script in `origin`) with the modules it requires.
-/// Returns `main` unchanged when it requires nothing or is already bundled.
-pub fn bundle_lua(main: &str, origin: &Path, dirs: &[PathBuf]) -> Result<String, PackError> {
+/// Bundles `main` (the script in `origin`) with the modules it requires, in
+/// `format`. Returns `None` when `main` requires nothing or is already
+/// bundled: it is then used unchanged.
+pub fn bundle_lua(
+    main: &str,
+    origin: &Path,
+    dirs: &[PathBuf],
+    format: LuaFormat,
+) -> Result<Option<String>, PackError> {
     if main.contains(BUNDLE_MARKER) {
-        return Ok(main.to_owned());
+        return Ok(None);
     }
     let mut bundle = LuaBundle {
         dirs,
+        format,
         modules: Vec::new(),
         by_file: HashMap::new(),
         registered: HashSet::new(),
     };
     bundle.add(main, origin)?;
     if bundle.modules.is_empty() {
-        return Ok(main.to_owned());
+        return Ok(None);
     }
-    let mut out = String::from(PRELUDE);
+    let (mut out, root) = match format {
+        LuaFormat::Default => {
+            // The header replaces the first comment line of the prelude.
+            let body = &PRELUDE[PRELUDE.find('\n').map_or(0, |i| i + 1)..];
+            (format!("{DEFAULT_HEADER}{body}"), rewrite_requires(main))
+        }
+        LuaFormat::Legacy => (String::from(PRELUDE), main.to_owned()),
+    };
     for module in &bundle.modules {
         register(&mut out, &module.name, &module.body);
     }
-    register(&mut out, "__root", main);
+    register(&mut out, "__root", &root);
     out.push_str("return __bundle_require(\"__root\")\n");
-    Ok(out)
+    Ok(Some(out))
 }
 
 fn register(out: &mut String, name: &str, body: &str) {

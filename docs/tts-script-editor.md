@@ -90,9 +90,12 @@ What was observed:
   modules rewrote 239 `require` calls, registered every module under its
   dotted name, added a top-level `LuaProject` and saved the mod file at once;
   the mod ran unchanged afterwards.
-- Bundles written by `ttskit save pack --include` use the luabundle registry
-  and slash or dot names as written, so the game treats them as Legacy
-  (VSCode).
+- Bundles written by `ttskit save pack --include` are in the Default format:
+  the luabundle first line, dotted module names, every literal `require`
+  rewritten to match, and `LuaProject` with the hash. With
+  `--lua-format legacy` they use the editor plugins' registry with names as
+  written and no `LuaProject`, so the game treats them as Legacy (VSCode).
+  See [pack-layout.md](pack-layout.md#bundling).
 
 ### `LuaProject`
 
@@ -148,9 +151,9 @@ What was observed:
 For ttskit this means: a tool that edits a Default-format script keeps it in
 the Default format only if it writes the new `Hash` as well; otherwise the
 script is demoted to legacy `require` until it is converted again in the
-Script window. See
-[issue #56](https://github.com/Tabbomat/ttskit/issues/56) for writing the
-Default format from `ttskit save pack`.
+Script window. `ttskit save pack` writes the Default format with
+`--include` and refreshes the `Hash` of every Default-format script it
+packs (see [pack-layout.md](pack-layout.md#luaproject)).
 
 ## Ways to edit scripts outside the game
 

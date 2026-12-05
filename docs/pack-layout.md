@@ -390,7 +390,7 @@ Unpack never deletes files it did not create.
 Shared Lua and XML modules live in their own directories and are inlined by
 `pack`. The unpacked tree always keeps the unbundled form.
 
-`ttskit save pack DIR -o FILE --include LIB_DIR [--include LIB_DIR2 ...]`
+`ttskit save pack DIR -o FILE --include LIB_DIR [--include LIB_DIR2 ...] [--lua-format default|legacy]`
 
 Without `--include`, scripts and UI are packed exactly as they are (a
 `require` stays a `require`). With it, every `script.lua` and `ui.xml` is
@@ -415,21 +415,63 @@ is no `.lua` file. Dots and `/` both separate directories:
   and left alone, so packing a tree that holds a bundled script does not
   bundle twice.
 
-The result uses the module registry of the Tabletop Simulator editor plugins
-(Atom and VS Code): a prelude, one `__bundle_register("Name", function(...)
-... end)` per module, the original script as `__root`, and
+The bundle has a prelude, one `__bundle_register("Name", function(...) ...
+end)` per module, the original script as `__root`, and
 `return __bundle_require("__root")`. At runtime each module runs once on its
-first `require`, and the result is cached. Cyclic requires are legal, as in
-plain Lua: the second `require` inside the cycle returns `nil`. If one module
-is required under two spellings (`util.math` and `util/math`) the file is
-registered once and the other spelling is a one-line alias. The script's
-globals (`onLoad`, `onSave`, ...) still work: the game calls them as before.
-Line numbers in Lua error messages refer to the bundle, not to the source
-files.
+first `require`, and the result is cached. The script's globals (`onLoad`,
+`onSave`, ...) still work: the game calls them as before. Line numbers in Lua
+error messages refer to the bundle, not to the source files.
+
+`--lua-format` picks one of the two script formats of the game's script
+editor (see [tts-script-editor.md](tts-script-editor.md)):
+
+- `default` (the default): the editor's Default format, Lua's own `require`
+  semantics. The first line is `-- Bundled by luabundle {"version":"1.6.0"}`
+  (the game checks it), the second says ttskit wrote it. Modules are
+  registered under their dotted name: `require("util/math")`,
+  `require("util.math")` and `require 'util/math'` are all the one module
+  `util.math`. Every literal `require` in the script and in the modules is
+  rewritten to that name; only the string token changes
+  (`require[[util/math]]` becomes `require"util.math"`), and a name that is
+  already dotted stays as written. A cyclic require is an error at runtime
+  (`loop or previous error loading module`).
+- `legacy`: the module registry of the editor plugins (Atom and VS Code),
+  starting with `-- Bundled by ttskit`. Modules are registered under the name
+  as written. Cyclic requires are legal: the second `require` inside the
+  cycle returns `nil`. If one module is required under two spellings
+  (`util.math` and `util/math`) the file is registered once and the other
+  spelling is a one-line alias.
+
+In both formats, a file reached under two different module names (through a
+symlink, for example) is registered once, and the other name is an alias.
 
 Every object that requires a module gets its own copy, because scripts of
-different objects are isolated in the game. Packing never reorders or
-changes anything else.
+different objects are isolated in the game.
+
+### `LuaProject`
+
+Pack owns the `LuaProject` field of the root and of every object (the
+game's script editor uses it; see
+[tts-script-editor.md](tts-script-editor.md#luaproject)):
+
+- A script bundled in the `default` format gets
+  `"LuaProject": {"Format": "Default", "Hash": "..."}`, replacing any older
+  value (including `Files`). `Hash` is the first 16 bytes of the SHA-256 of
+  the final `LuaScript` text (line endings and resolved asset URLs
+  included), in lowercase hex.
+- A script bundled in the `legacy` format loses its `LuaProject`.
+- Any other script whose `LuaProject` has `Format: "Default"` gets the
+  `Hash` of its current text, with or without `--include`; `Files` and the
+  other keys are kept. The game demotes a Default script with a stale hash
+  to legacy `require`, so editing such a script in the tree keeps it in the
+  Default format. A correct hash is unchanged, so an untouched round trip
+  stays byte for byte. A save whose hash was already stale comes out of an
+  unpack and pack with the correct hash.
+- An existing `LuaProject` keeps its position; a new one goes right after
+  `LuaScriptState`, or after `LuaScript` if there is no state. A missing
+  `Hash` goes right after `Format`.
+
+Nothing else is reordered or changed.
 
 ### XML
 
@@ -449,7 +491,8 @@ valid, an unreadable file or invalid UTF-8 are errors as well.
 
 ### How bundled output differs from the unpacked source
 
-- A script that used modules is longer and starts with the bundle prelude.
+- A script that used modules is longer and starts with the bundle prelude;
+  in the `default` format its `require` names are dotted.
 - Unpacking such a save writes the bundled text to `script.lua`. The round
   trip of a bundled save is therefore: edit the unbundled tree, pack with
   `--include`, and do not unpack the result into the same tree.

@@ -99,6 +99,27 @@ fn resolves_in_required_module() {
 }
 
 #[test]
+fn lua_project_hash_covers_resolved_urls() {
+    let (tmp, dir) = tree(r#"{"LuaScript": "file:script.lua"}"#);
+    write(&dir, "script.lua", "local m = require(\"util\")\n");
+    let lib = tmp.path().join("lib");
+    write(&lib, "util.lua", "return \"asset:{m.png}\"");
+    let mut opts = options(map(&[("m.png", "http://h/m", false)]));
+    opts.includes = vec![lib];
+    let v = value(&pack(&dir, &opts).unwrap());
+    let script = v["LuaScript"].as_str().unwrap();
+    assert!(script.contains("http://h/m"), "{script}");
+    let expected: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(script.as_bytes())[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    assert_eq!(v["LuaProject"]["Hash"], expected);
+}
+
+#[test]
 fn several_placeholders_in_one_string() {
     let (_tmp, dir) = tree(r#"{"Note": "asset:{a} and asset:{b} and asset:{a}"}"#);
     let assets = map(&[("a", "A", false), ("b", "B", false)]);

@@ -992,6 +992,11 @@ struct SavePackCli {
     /// (Name.xml) from this directory; repeatable, searched in order
     #[arg(long, value_name = "LIB_DIR")]
     include: Vec<PathBuf>,
+    /// Script format of bundles written by --include: default (the game's
+    /// Default format: Lua's own require, dotted module names) or legacy
+    /// (the luabundle registry of the VS Code plugin)
+    #[arg(long, value_enum, value_name = "FORMAT", default_value = "default")]
+    lua_format: LuaFormatArg,
     /// The project config whose manifest resolves `asset:{PATH}` placeholders
     /// [default: ttskit.toml in the current directory if it exists]
     #[arg(long, value_name = "FILE")]
@@ -1003,6 +1008,22 @@ struct SavePackCli {
     /// Print machine-readable JSON instead of text
     #[arg(long)]
     json: bool,
+}
+
+/// The values of `save pack --lua-format`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum LuaFormatArg {
+    Default,
+    Legacy,
+}
+
+impl From<LuaFormatArg> for ttskit_core::LuaFormat {
+    fn from(arg: LuaFormatArg) -> Self {
+        match arg {
+            LuaFormatArg::Default => ttskit_core::LuaFormat::Default,
+            LuaFormatArg::Legacy => ttskit_core::LuaFormat::Legacy,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1344,6 +1365,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
                     dry_run,
                     keep_eol,
                     include,
+                    lua_format,
                     config,
                     allow_stale,
                     json,
@@ -1359,6 +1381,7 @@ fn run_simple(command: Command) -> Result<(), CliError> {
             let options = ttskit_core::PackOptions {
                 includes: include,
                 allow_stale,
+                lua_format: lua_format.into(),
                 ..ttskit_core::PackOptions::new(keep_eol)
             };
             save::pack(

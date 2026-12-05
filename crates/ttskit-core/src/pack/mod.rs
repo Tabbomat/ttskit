@@ -79,6 +79,20 @@ pub enum PackError {
     },
 }
 
+/// The script format of bundles written by `--include`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LuaFormat {
+    /// The Default format of the game's script editor: Lua's own `require`
+    /// semantics, dotted module names, every literal `require` rewritten to
+    /// the dotted name, and `LuaProject` with `Format: "Default"` and the
+    /// hash of the script.
+    #[default]
+    Default,
+    /// The luabundle registry of the VS Code plugin: module names as
+    /// written, no `LuaProject`.
+    Legacy,
+}
+
 /// Options for [`pack`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackOptions {
@@ -97,6 +111,8 @@ pub struct PackOptions {
     /// Resolve placeholders of stale entries too (with a warning) instead of
     /// failing.
     pub allow_stale: bool,
+    /// The script format of bundled scripts (only used with `includes`).
+    pub lua_format: LuaFormat,
 }
 
 impl PackOptions {
@@ -108,6 +124,7 @@ impl PackOptions {
             includes: Vec::new(),
             assets: AssetMap::new(),
             allow_stale: false,
+            lua_format: LuaFormat::default(),
         }
     }
 }
@@ -169,10 +186,13 @@ pub fn pack(dir: &Path, options: &PackOptions) -> Result<Packed, PackError> {
         meta: Meta::default(),
         warnings: Vec::new(),
         objects: 0,
+        bundled: false,
     };
     packer.read_meta()?;
     let mut root = Value::Object(packer.object("", "save.json", true)?);
     let assets = resolve_assets(&mut root, options, &mut packer.warnings)?;
+    // After the assets: the hash covers the final text of the script.
+    refresh_hashes(&mut root);
     let layout = if options.keep_eol {
         packer.meta.layout_eol.unwrap_or(options.native)
     } else {
@@ -244,6 +264,85 @@ fn resolve_assets(
     Ok(resolved)
 }
 
+/// The `Hash` of `LuaProject`: the first 16 bytes of the SHA-256 of the
+/// script, as stored in the save, in lowercase hex.
+fn lua_hash(script: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    Sha256::digest(script.as_bytes())[..16]
+        .iter()
+        .fold(String::with_capacity(32), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+fn index_of(map: &Map<String, Value>, key: &str) -> Option<usize> {
+    map.keys().position(|k| k == key)
+}
+
+/// Sets `Hash` of every `LuaProject` with `Format: "Default"` next to a
+/// non-empty `LuaScript` to the hash of that script, at any depth. A key that
+/// exists keeps its position; a missing `Hash` goes right after `Format`.
+fn refresh_hashes(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(refresh_hashes),
+        Value::Object(map) => {
+            let is_default = matches!(
+                map.get("LuaProject"),
+                Some(Value::Object(project))
+                    if project.get("Format").and_then(Value::as_str) == Some("Default")
+            );
+            let hash = match map.get("LuaScript") {
+                Some(Value::String(script)) if is_default && !script.is_empty() => {
+                    Some(lua_hash(script))
+                }
+                _ => None,
+            };
+            if let (Some(hash), Some(Value::Object(project))) = (hash, map.get_mut("LuaProject")) {
+                let hash = Value::String(hash);
+                match project.get_mut("Hash") {
+                    Some(old) => *old = hash,
+                    None => {
+                        let at = index_of(project, "Format").expect("Format was checked above");
+                        project.shift_insert(at + 1, "Hash".to_owned(), hash);
+                    }
+                }
+            }
+            map.values_mut().for_each(refresh_hashes);
+        }
+        _ => {}
+    }
+}
+
+/// Sets `LuaProject` for a script this run bundled: `Format: "Default"` with
+/// the hash (replacing an older value) or, for legacy, no `LuaProject`.
+fn set_lua_project(map: &mut Map<String, Value>, format: LuaFormat) {
+    match format {
+        LuaFormat::Legacy => {
+            map.shift_remove("LuaProject");
+        }
+        LuaFormat::Default => {
+            let hash = match map.get("LuaScript") {
+                Some(Value::String(script)) => lua_hash(script),
+                _ => return,
+            };
+            let mut project = Map::new();
+            project.insert("Format".to_owned(), Value::String("Default".to_owned()));
+            project.insert("Hash".to_owned(), Value::String(hash));
+            let project = Value::Object(project);
+            if let Some(old) = map.get_mut("LuaProject") {
+                *old = project;
+                return;
+            }
+            let at = index_of(map, "LuaScriptState")
+                .or_else(|| index_of(map, "LuaScript"))
+                .map_or(map.len(), |i| i + 1);
+            map.shift_insert(at, "LuaProject".to_owned(), project);
+        }
+    }
+}
+
 fn assets_message(missing: &[String], stale: &[String]) -> String {
     let mut message = String::from("asset placeholders cannot be resolved:");
     if !missing.is_empty() {
@@ -267,6 +366,8 @@ struct Packer {
     meta: Meta,
     warnings: Vec<String>,
     objects: usize,
+    /// The last Lua script read by [`Packer::read_script`] was bundled.
+    bundled: bool,
 }
 
 /// How a field of `save.json` / `object.json` relates to its file or directory.
@@ -382,7 +483,11 @@ impl Packer {
 
     /// Reads a script or UI file; with include directories, inlines the
     /// modules it requires.
-    fn read_script(&self, rel: &str, xml: bool) -> Result<String, PackError> {
+    /// Sets `bundled` for Lua scripts.
+    fn read_script(&mut self, rel: &str, xml: bool) -> Result<String, PackError> {
+        if !xml {
+            self.bundled = false;
+        }
         if self.options.includes.is_empty() {
             return self.read_text(rel);
         }
@@ -392,7 +497,14 @@ impl Packer {
         let bundled = if xml {
             bundle::bundle_xml(&lf, &origin, &self.options.includes)?
         } else {
-            bundle::bundle_lua(&lf, &origin, &self.options.includes)?
+            let format = self.options.lua_format;
+            match bundle::bundle_lua(&lf, &origin, &self.options.includes, format)? {
+                Some(bundled) => {
+                    self.bundled = true;
+                    bundled
+                }
+                None => lf,
+            }
         };
         Ok(self.to_style(rel, &bundled))
     }
@@ -575,6 +687,7 @@ impl Packer {
         dir: &str,
         json: &str,
     ) -> Result<(), PackError> {
+        self.bundled = false;
         for (key, file, xml) in [
             ("LuaScript", "script.lua", false),
             ("XmlUI", "ui.xml", true),
@@ -608,7 +721,13 @@ impl Packer {
                     p.read_text(rel).map(Value::String)
                 }
             },
-        )
+        )?;
+        // Placed after `LuaScriptState` when it is new; its `Hash` is set
+        // again by `refresh_hashes` once the assets are resolved.
+        if std::mem::take(&mut self.bundled) {
+            set_lua_project(map, self.options.lua_format);
+        }
+        Ok(())
     }
 
     /// Reads `save.json` (root) or `object.json` in `dir` and resolves it.

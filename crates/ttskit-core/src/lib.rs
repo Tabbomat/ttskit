@@ -27,7 +27,7 @@ pub use fetch_assets::{
     FetchPlan, FetchReport, Fetched, Index, IndexEntry, Size, Skipped, Source, Store, StoreError,
     cache_key, detect_type, fetch_assets, fetch_assets_with_plan, plan as plan_fetch, probe_sizes,
 };
-pub use pack::{PackError, PackOptions, Packed, ResolvedAsset, pack};
+pub use pack::{LuaFormat, PackError, PackOptions, Packed, ResolvedAsset, pack};
 pub use save::write::Eol;
 pub use save::{
     AssetUrl, HostClass, MapProblem, ObjectView, ObjectViewMut, Occurrence, RewriteOptions,

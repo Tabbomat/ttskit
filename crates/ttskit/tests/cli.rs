@@ -838,6 +838,63 @@ fn save_pack_include_bundles_modules_and_names_missing_ones() {
     assert!(packed.contains("__bundle_register"), "{packed}");
 }
 
+#[test]
+fn save_pack_lua_format_selects_the_bundle_format() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tmp.path().join("tree");
+    let lib = tmp.path().join("lib");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::create_dir_all(lib.join("sub")).unwrap();
+    std::fs::write(
+        tree.join("save.json"),
+        r#"{"LuaScript": "file:script.lua"}"#,
+    )
+    .unwrap();
+    std::fs::write(tree.join("script.lua"), "require(\"sub/shared\")").unwrap();
+    std::fs::write(lib.join("sub").join("shared.lua"), "return 1").unwrap();
+    let out = tmp.path().join("out.json");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "save",
+            "pack",
+            tree.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--force",
+            "--include",
+            lib.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let output = ttskit(&args);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let packed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        packed
+    };
+
+    let default = run(&[]);
+    let script = default["LuaScript"].as_str().unwrap();
+    assert!(script.starts_with("-- Bundled by luabundle"), "{script}");
+    assert!(
+        script.contains("__bundle_register(\"sub.shared\""),
+        "{script}"
+    );
+    assert_eq!(default["LuaProject"]["Format"], "Default");
+    assert_eq!(run(&["--lua-format", "default"]), default);
+
+    let legacy = run(&["--lua-format", "legacy"]);
+    let script = legacy["LuaScript"].as_str().unwrap();
+    assert!(script.starts_with("-- Bundled by ttskit"), "{script}");
+    assert!(
+        script.contains("__bundle_register(\"sub/shared\""),
+        "{script}"
+    );
+    assert!(legacy.get("LuaProject").is_none(), "{legacy}");
+
+    let bad = ttskit(&["save", "pack", "x", "-o", "y", "--lua-format", "vscode"]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
 // ---- removed commands ----
 
 #[test]
