@@ -336,9 +336,15 @@ fn default_bundle_starts_with_the_luabundle_header() {
     assert_eq!(count(lua(&v), "-- Bundled by"), 1);
     assert!(lua(&v).ends_with("return __bundle_require(\"__root\")\n"));
 
-    // Legacy keeps the ttskit header.
+    // Legacy says so in its second line.
     let v = run(&f, &[&f.lib], LuaFormat::Legacy).unwrap();
-    assert!(lua(&v).starts_with("-- Bundled by ttskit ("), "{}", lua(&v));
+    assert!(
+        lua(&v).starts_with(
+            "-- Bundled by luabundle {\"version\":\"1.6.0\"}\n-- Written by ttskit in the legacy"
+        ),
+        "{}",
+        lua(&v)
+    );
 }
 
 #[test]
@@ -714,7 +720,12 @@ fn legacy_registers_unreached_modules_under_slash_names() {
     write(&f.tree, "modules/lib/x.lua", "return 1");
     let v = run(&f, &[], LuaFormat::Legacy).unwrap();
     let main = lua(&v);
-    assert!(main.starts_with("-- Bundled by ttskit ("), "{main}");
+    assert!(
+        main.starts_with(
+            "-- Bundled by luabundle {\"version\":\"1.6.0\"}\n-- Written by ttskit in the legacy"
+        ),
+        "{main}"
+    );
     assert!(
         main.contains("__bundle_register(\"lib/manifest\""),
         "{main}"

@@ -506,7 +506,8 @@ editor (see [tts-script-editor.md](tts-script-editor.md)):
   already dotted stays as written. A cyclic require is an error at runtime
   (`loop or previous error loading module`).
 - `legacy`: the module registry of the editor plugins (Atom and VS Code),
-  starting with `-- Bundled by ttskit`. Modules are registered under the name
+  with the same first line as `default`, so the game's editor splits it into
+  modules. Modules are registered under the name
   as written. Cyclic requires are legal: the second `require` inside the
   cycle returns `nil`. If one module is required under two spellings
   (`util.math` and `util/math`) the file is registered once and the other

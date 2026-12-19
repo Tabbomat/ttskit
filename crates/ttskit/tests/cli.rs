@@ -885,7 +885,8 @@ fn save_pack_lua_format_selects_the_bundle_format() {
 
     let legacy = run(&["--lua-format", "legacy"]);
     let script = legacy["LuaScript"].as_str().unwrap();
-    assert!(script.starts_with("-- Bundled by ttskit"), "{script}");
+    assert!(script.starts_with("-- Bundled by luabundle"), "{script}");
+    assert!(script.contains("legacy script format"), "{script}");
     assert!(
         script.contains("__bundle_register(\"sub/shared\""),
         "{script}"

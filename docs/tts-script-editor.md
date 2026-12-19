@@ -1,7 +1,6 @@
 # The Tabletop Simulator 2.0 script editor
 
-Notes on the scripting editor ("Script" window) of the Tabletop Simulator 2.0
-public beta, gathered by driving the game through its own CLI (`tts`) and by
+Notes on the scripting editor ("Script" window) of Tabletop Simulator 2.0, gathered by driving the game through its own CLI (`tts`) and by
 comparing the save files it writes. Most of this is not in the game's
 `README-CLI.md`, `AGENTS.md` or the in-game documentation. ttskit is unofficial
 and not affiliated with Berserk Games; the game's own files and the live
@@ -95,6 +94,10 @@ What was observed:
   rewritten to match, and `LuaProject` with the hash. With
   `--lua-format legacy` they use the editor plugins' registry with names as
   written and no `LuaProject`, so the game treats them as Legacy (VSCode).
+- The editor splits a bundle into its modules only when the first line starts
+  with `-- Bundled by luabundle`. Any other first line shows the whole bundle
+  as one file, and adding a `require` there makes the game bundle it a second
+  time. Both `ttskit` formats write that line.
   See [pack-layout.md](pack-layout.md#bundling).
 - `ttskit save unpack --split-modules` splits bundles (Default ones
   included, with the files of `LuaProject.Files`) into `script.lua` and a
@@ -121,7 +124,7 @@ What was observed:
   `LuaScript` (its UTF-8 text exactly as stored, line endings included),
   as 32 lowercase hex digits. `Files` is not part of it. Checked on
   every Default-format script in the saves at hand and on new ones made
-  through a Project Folder (beta 2, v20.0.2). If `LuaScript` is changed
+  through a Project Folder (v20.0.2 and v20.0.6). If `LuaScript` is changed
   outside the Script window and `Hash` no longer matches, the game prints on
   load: "*name*'s script was changed outside the Script window (by the VS
   Code extension, setLuaScript, or a version of the game without script
@@ -456,7 +459,7 @@ same Global script, both buttons calling the same Lua functions:
 | Text | Literal | Can be a localization key with `localize: true` (the template's title is `ui.objects.digital.counter.name`, shown as "Counter") |
 | Lua API | `UI.setXml`, `UI.setValue`, `UI.setAttribute`, ... | `VisualUI.setDocument(json, options)`, `VisualUI.setProperty(id, name, value)` (per player with `{player_color = ...}`), `VisualUI.setItems` for lists |
 | Callbacks | `onClick="fn"`; `fn(player, value, id)` | `events.activate.callback = "fn"`; `fn(player, event)` with `event.id`, `event.value`, `event.key` (row in a list) |
-| CLI | `ui list` / `ui activate` see the controls (`xml:0.10.0.2.1`, with `id` and text) | Not in `ui list` and not in `menu inspect`; click it by screen coordinates with `input sequence` |
+| CLI | `ui list` / `ui activate` see the controls (`xml:0.10.0.2.1`, with `id` and text) | Not in `ui list` or `menu inspect`; see [below](#inspecting-and-operating-a-visual-ui) |
 | Runtime changes | Not saved: the save keeps the XML as stored | Not saved: the document keeps its declared values (`"text": "0"` after counting to 2) |
 
 Both can exist on the same script at once; `ui.authoring.detach` removes the
@@ -466,7 +469,25 @@ before. A mod that builds its XML from Lua in `onLoad` (`UI.setXml`)
 replaces whatever `XmlUI` the save holds, so `scripts set` with a `ui`
 value has no visible effect on such a mod.
 
+### Inspecting and operating a Visual UI
+
+`ui list`, `ui activate` and `menu inspect` do not reach Visual UI controls, but
+there are other ways:
+
+- The design (ids, components, labels, callbacks):
+  `ui.authoring.attachment` with `{"target": "global"}` or a GUID, or
+  `VisualUI.getDocument()` in Lua.
+- Current values: `VisualUI.getProperty(id, name)` with `tts lua run`
+  (`getDocument({runtime = true})` also includes runtime edits).
+- Clicking: take a screenshot (`tts camera capture`), then `input.sequence` at
+  the control's normalized position (move, press, release). This runs the
+  callback. Nothing reports the positions, so they come from the screenshot.
+- Calling the callback with `tts lua run` skips the UI, and you have to make up
+  its `player` and `event` arguments.
+
 ## Last verified
 
-With the 2.0 public beta 2 (game v20.0.2), CLI 1.1.0, protocol 1,
-December 2026.
+Game v20.0.6, CLI 1.1.0, protocol 1, December 2026, for script formats,
+`LuaProject`, Project Folder export and Save & Play, error reporting, the
+debugger endpoint and the Visual UI (on Global). The Library, editor macros,
+DAP stepping, context menus and backups date from v20.0.2 (public beta).

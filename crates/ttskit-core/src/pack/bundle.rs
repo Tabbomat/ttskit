@@ -21,8 +21,7 @@ use super::{LuaFormat, PackError};
 /// A script that contains this marker is already bundled and left alone.
 const BUNDLE_MARKER: &str = "__bundle_register";
 
-const PRELUDE: &str = r#"-- Bundled by ttskit (module registry compatible with the Tabletop Simulator editor plugins)
-local __bundle_require, __bundle_loaded, __bundle_register, __bundle_modules = (function(superRequire)
+const PRELUDE: &str = r#"local __bundle_require, __bundle_loaded, __bundle_register, __bundle_modules = (function(superRequire)
 	local loadingPlaceholder = {[{}] = true}
 
 	local register
@@ -66,8 +65,10 @@ local __bundle_require, __bundle_loaded, __bundle_register, __bundle_modules = (
 end)(require)
 "#;
 
-/// The first lines of a Default-format bundle. The game applies Default
-/// semantics only when the first line starts with `-- Bundled by luabundle`.
+/// The first lines of a bundle, one header per format. The game's script editor
+/// splits a bundle into its modules, and the game applies Default semantics,
+/// only when the first line starts with `-- Bundled by luabundle`.
+const LEGACY_HEADER: &str = "-- Bundled by luabundle {\"version\":\"1.6.0\"}\n-- Written by ttskit in the legacy script format\n";
 const DEFAULT_HEADER: &str = "-- Bundled by luabundle {\"version\":\"1.6.0\"}\n-- Written by ttskit in the Default script format\n";
 
 const MODULE_ARGS: &str = "require, _LOADED, __bundle_register, __bundle_modules";
@@ -569,12 +570,8 @@ pub fn bundle_lua(
         return Ok(None);
     }
     let (mut out, root) = match format {
-        LuaFormat::Default => {
-            // The header replaces the first comment line of the prelude.
-            let body = &PRELUDE[PRELUDE.find('\n').map_or(0, |i| i + 1)..];
-            (format!("{DEFAULT_HEADER}{body}"), rewrite_requires(main))
-        }
-        LuaFormat::Legacy => (String::from(PRELUDE), main.to_owned()),
+        LuaFormat::Default => (format!("{DEFAULT_HEADER}{PRELUDE}"), rewrite_requires(main)),
+        LuaFormat::Legacy => (format!("{LEGACY_HEADER}{PRELUDE}"), main.to_owned()),
     };
     for module in &bundle.modules {
         register(&mut out, &module.name, &module.body);

@@ -1,6 +1,6 @@
 # Using the game's MCP server
 
-Tabletop Simulator 2.0 (currently a public beta) ships its own command line
+Tabletop Simulator 2.0 ships its own command line
 interface and [Model Context Protocol](https://modelcontextprotocol.io/) server,
 `tts`. It controls the running game. ttskit has no MCP server of its own, and
 this page only points to the game's documentation. (ttskit is unofficial and
@@ -94,7 +94,7 @@ player has no seat, for example in a hotseat game before a colour is chosen.
   `menu act <id> <action> --snapshot <s> --revision <r>` operates one
   (`activate`, `set --value <json>`, `select`, `scroll-item`, `context`, ...).
   Inspect again after every action: snapshots and revisions go stale.
-- Labels are localized and can change between beta versions. Prefer the
+- Labels are localized and can change between game versions. Prefer the
   structure where possible: control kind, `styleTarget.variant` (`primary`
   for a dialog's default button), the order of items.
 - Right-click menus (for example in the script editor's file tree) do not
@@ -138,7 +138,7 @@ folder; returns the shared URL once the upload completes), `cloud.delete`,
 - `cloud.list` returns `folders`, quota (`totalBytes`, `availableBytes`),
   `uploading`, and per file `id`, `name`, `url`, `size`, `date`, `folder`
   and `revision`. It is paged (`limit` up to 200).
-- In beta 2, nested folders are listed with a backslash (`Game\decks`), but
+- Nested folders are listed with a backslash (`Game\decks`), but
   the `folder` filter accepts only forward slashes, and `Game/decks` is
   reported as `folder_not_found`. List a nested folder with
   `{"folder": "Game", "recursive": true}` and filter the result instead.
@@ -151,6 +151,8 @@ read `workshop.status` instead). Not tried.
 
 ## Last verified
 
-With the 2.0 public beta 2 (game v20.0.2), CLI 1.1.0, protocol 1, December
-2026. If the game's files are missing or say something different, they win and
+Game v20.0.6, CLI 1.1.0, protocol 1, December 2026, for calling the CLI, chat
+channels, `settings list` paging, `saves save` folders, screenshots and the
+`cloud.list` folder filter. The notes on menus, hotseat and autosaves date from
+v20.0.2 (public beta). If the game's files are missing or say something different, they win and
 this page needs an update.
