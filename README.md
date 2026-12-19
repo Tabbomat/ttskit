@@ -41,8 +41,9 @@ Two downloads exist:
 | `ttskit-vX.Y.Z-windows-x64-steam.zip` | `ttskit.exe` and `steam_api64.dll` | everything, including `cloud` |
 
 Both include the `image` tools. Keep `steam_api64.dll` next to `ttskit.exe` in
-the Steam zip; without it Windows refuses to start the program. Verify a
-download against `SHA256SUMS.txt` from the same release:
+the Steam zip; without it Windows refuses to start the program. To verify a
+download, compare its hash with the `sha256:` digest shown next to the file on
+the release page:
 
 ```powershell
 (Get-FileHash .\ttskit-vX.Y.Z-windows-x64.zip -Algorithm SHA256).Hash
